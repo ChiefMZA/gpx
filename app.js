@@ -295,9 +295,15 @@ function parseGpxXml(text) {
   if (documentNode.querySelector("parsererror")) throw new Error("The file contains invalid GPX/XML.");
 
   const allElements = Array.from(documentNode.getElementsByTagName("*"));
-  const pointElements = allElements.filter((element) =>
-    ["wpt", "rtept", "trkpt"].includes((element.localName || element.nodeName).toLowerCase())
+  const elementsByPointType = (type) => allElements.filter((element) =>
+    (element.localName || element.nodeName).toLowerCase() === type
   );
+  const waypointElements = elementsByPointType("wpt");
+  const routePointElements = elementsByPointType("rtept");
+  const trackPointElements = elementsByPointType("trkpt");
+  const pointElements = waypointElements.length
+    ? waypointElements
+    : routePointElements.length ? routePointElements : trackPointElements;
   if (!pointElements.length) throw new Error("No GPX waypoints, route points, or track points were found.");
 
   const coordinateText = pointElements.map((element) => {
@@ -315,7 +321,12 @@ function parseGpxXml(text) {
   const metadataName = namedContainer
     ? Array.from(namedContainer.children).find((element) => (element.localName || element.nodeName).toLowerCase() === "name")?.textContent?.trim() || ""
     : "";
-  return { ...parsed, metadataName, kind: "GPX" };
+  return {
+    ...parsed,
+    metadataName,
+    kind: "GPX",
+    ignoredTrackpoints: pointElements === trackPointElements ? 0 : trackPointElements.length,
+  };
 }
 
 function parseImportedFile(text) {
@@ -869,7 +880,8 @@ function getInputPoints() {
     if (parsed.kind === "GPX") {
       if (!elements.parkName.value.trim() && parsed.metadataName) elements.parkName.value = parsed.metadataName;
       const duplicateText = parsed.duplicates ? ` ${parsed.duplicates} duplicate(s) removed.` : "";
-      elements.importNote.textContent = `GPX extracted: ${parsed.points.length} coordinates.${duplicateText}`;
+      const ignoredTrackText = parsed.ignoredTrackpoints ? ` ${parsed.ignoredTrackpoints} trackpoint(s) ignored.` : "";
+      elements.importNote.textContent = `GPX extracted: ${parsed.points.length} coordinates.${duplicateText}${ignoredTrackText}`;
       elements.importNote.classList.remove("error");
     }
     return parsed;
@@ -1462,7 +1474,8 @@ async function importCoordinateFile(file) {
     drawInputPoints(importedPoints);
     updateFooter();
     const duplicateText = imported.duplicates ? ` ${imported.duplicates} duplicate(s) removed.` : "";
-    elements.importNote.textContent = `${imported.kind} imported: ${importedPoints.length} coordinates.${duplicateText}`;
+    const ignoredTrackText = imported.ignoredTrackpoints ? ` ${imported.ignoredTrackpoints} trackpoint(s) ignored.` : "";
+    elements.importNote.textContent = `${imported.kind} imported: ${importedPoints.length} coordinates.${duplicateText}${ignoredTrackText}`;
     showStatus(`${file.name} is ready. Build the route.`);
     if (importedName) {
       elements.lookupNote.classList.remove("error");
