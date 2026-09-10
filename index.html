@@ -21,7 +21,7 @@
   <meta name="twitter:image" content="https://chiefmza.github.io/gpx/social-preview.png">
   <link rel="preconnect" href="https://unpkg.com">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-  <link rel="stylesheet" href="styles.css?v=2.0.6">
+  <link rel="stylesheet" href="styles.css?v=2.0.8">
 </head>
 <body>
   <main class="app-shell">
@@ -103,16 +103,19 @@
         </div>
         <div class="footer-stats">
           <div class="footer-numbers">
-            <span><b id="footer-points">0</b> points</span>
-            <span><b id="footer-distance">0.00</b> km</span>
+            <span><b id="footer-points">0</b><small>selected / source points</small></span>
+            <span><b id="footer-pass-distance">0</b><small>pass distance (m)</small></span>
+            <span><b id="footer-waypoints">0</b><small>GPX waypoints</small></span>
+            <span><b id="footer-distance">0.00</b><small>route length (km)</small></span>
           </div>
           <small>Tool created by chiefmza</small>
+          <span class="map-credit">Map © OpenStreetMap contributors</span>
         </div>
       </footer>
     </section>
   </main>
 
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="app.js?v=2.0.6"></script>
+  <script src="app.js?v=2.0.8"></script>
 </body>
 </html>

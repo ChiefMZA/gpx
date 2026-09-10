@@ -52,6 +52,8 @@ const elements = {
   footerName: document.querySelector("#footer-name"),
   footerLabel: document.querySelector("#footer-label"),
   footerPoints: document.querySelector("#footer-points"),
+  footerPassDistance: document.querySelector("#footer-pass-distance"),
+  footerWaypoints: document.querySelector("#footer-waypoints"),
   footerDistance: document.querySelector("#footer-distance"),
 };
 
@@ -879,7 +881,11 @@ function getInputPoints() {
 
 function updateFooter() {
   elements.footerName.textContent = elements.parkName.value.trim() || "Unnamed route";
-  elements.footerPoints.textContent = String(routeTargets.length || currentRoute.length || inputPreviewPoints.length);
+  const sourceCount = routeTargets.length || currentRoute.length || inputPreviewPoints.length;
+  const passDistance = Number(elements.routeTolerance.value);
+  elements.footerPoints.textContent = String(sourceCount);
+  elements.footerPassDistance.textContent = Number.isFinite(passDistance) ? String(passDistance) : "—";
+  elements.footerWaypoints.textContent = String(gpxWaypointCount(currentRoute));
   elements.footerDistance.textContent = currentRoute.length
     ? (routeDistance(currentRoute) / 1000).toFixed(2)
     : inputPreviewPoints.length ? "—" : "0.00";
@@ -936,6 +942,52 @@ function showRemovePointPopup(point) {
   button.textContent = "× Remove point";
   button.addEventListener("click", () => removeCoordinatePoint(point));
   content.append(label, button);
+  L.popup({ closeButton: true, offset: [0, -8] })
+    .setLatLng([point.lat, point.lon])
+    .setContent(content)
+    .openOn(map);
+}
+
+async function copyCoordinateText(text) {
+  if (navigator.clipboard?.writeText) {
+    await navigator.clipboard.writeText(text);
+    return;
+  }
+  const input = document.createElement("textarea");
+  input.value = text;
+  input.setAttribute("readonly", "");
+  input.style.position = "fixed";
+  input.style.opacity = "0";
+  document.body.append(input);
+  input.select();
+  const copied = document.execCommand("copy");
+  input.remove();
+  if (!copied) throw new Error("Clipboard access was unavailable.");
+}
+
+function showCopyPointPopup(point, labelText = "Point") {
+  if (mapAddMode) return;
+  const coordinateText = `${formatNumber(point.lat)},${formatNumber(point.lon)}`;
+  const content = document.createElement("div");
+  content.className = "coordinate-copy-popup";
+  const label = document.createElement("strong");
+  label.textContent = labelText;
+  const coordinates = document.createElement("code");
+  coordinates.textContent = coordinateText;
+  const button = document.createElement("button");
+  button.type = "button";
+  button.textContent = "Copy coordinates";
+  button.addEventListener("click", async () => {
+    try {
+      await copyCoordinateText(coordinateText);
+      button.textContent = "✓ Copied";
+      showStatus(`Copied ${coordinateText}.`);
+    } catch (error) {
+      button.textContent = "Copy failed";
+      showStatus(error.message || "Could not copy the coordinates.", true);
+    }
+  });
+  content.append(label, coordinates, button);
   L.popup({ closeButton: true, offset: [0, -8] })
     .setLatLng([point.lat, point.lon])
     .setContent(content)
@@ -1029,9 +1081,10 @@ function drawInputPoints(points) {
   points.forEach((point, index) => {
     if (lightweightMarkers) {
       const icon = L.divIcon({ className: "input-marker", html: '<div class="compact-map-pin input"></div>', iconSize: [10, 14], iconAnchor: [5, 13] });
-      L.marker([point.lat, point.lon], { icon, bubblingMouseEvents: false })
-        .bindTooltip(`Input point ${index + 1}<br>${formatNumber(point.lat)}, ${formatNumber(point.lon)}`)
-        .addTo(inputMarkerLayer);
+      const marker = L.marker([point.lat, point.lon], { icon, bubblingMouseEvents: false })
+        .bindTooltip(`Input point ${index + 1}<br>${formatNumber(point.lat)}, ${formatNumber(point.lon)}`);
+      marker.on("click", () => showCopyPointPopup(point, `Input point ${index + 1}`));
+      marker.addTo(inputMarkerLayer);
       return;
     }
     const icon = L.divIcon({
@@ -1040,9 +1093,10 @@ function drawInputPoints(points) {
       iconSize: [20, 27],
       iconAnchor: [10, 25],
     });
-    L.marker([point.lat, point.lon], { icon, bubblingMouseEvents: false })
-      .bindTooltip(`Input point ${index + 1}<br>${formatNumber(point.lat)}, ${formatNumber(point.lon)}`)
-      .addTo(inputMarkerLayer);
+    const marker = L.marker([point.lat, point.lon], { icon, bubblingMouseEvents: false })
+      .bindTooltip(`Input point ${index + 1}<br>${formatNumber(point.lat)}, ${formatNumber(point.lon)}`);
+    marker.on("click", () => showCopyPointPopup(point, `Input point ${index + 1}`));
+    marker.addTo(inputMarkerLayer);
   });
   if (points.length === 1) map.setView(latLngs[0], 17);
   else map.fitBounds(L.latLngBounds(latLngs), { padding: [45, 45], maxZoom: 17 });
@@ -1071,7 +1125,10 @@ function drawRoute() {
     const icon = L.divIcon({ className: "route-marker", html: `<div class="compact-map-pin${roleClass}"></div>`, iconSize: [12, 16], iconAnchor: [6, 15] });
     const marker = L.marker([point.lat, point.lon], { icon, bubblingMouseEvents: false })
       .bindTooltip(`Target point ${index + 1}<br>${formatNumber(point.lat)}, ${formatNumber(point.lon)}${mapAddMode ? "<br>Click to remove" : ""}`);
-    marker.on("click", () => { if (mapAddMode) showRemovePointPopup(point); });
+    marker.on("click", () => {
+      if (mapAddMode) showRemovePointPopup(point);
+      else showCopyPointPopup(point, `Target point ${index + 1}`);
+    });
     marker.addTo(markerLayer);
   });
   drawOsmBoundary();
@@ -1469,6 +1526,18 @@ function formatNumber(value) {
   return Number(value).toFixed(6);
 }
 
+function sameCoordinate(first, second) {
+  return Boolean(first && second)
+    && Number(first.lat) === Number(second.lat)
+    && Number(first.lon) === Number(second.lon);
+}
+
+function gpxWaypointCount(route) {
+  if (!Array.isArray(route)) return 0;
+  if (route.length > 1 && sameCoordinate(route[0], route[route.length - 1])) return route.length - 1;
+  return route.length;
+}
+
 function createGpx(name, route) {
   const safeName = escapeXml(name);
   const loopRoute = route.length > 1 ? [...route, route[0]] : route;
@@ -1564,7 +1633,7 @@ function worldPoint(point, zoom) {
 }
 
 function exportView(route, width, height, additionalPoints = []) {
-  const footerHeight = 104;
+  const footerHeight = 154;
   const mapHeight = height - footerHeight;
   const padding = 42;
   const base = [...route, ...additionalPoints].map((point) => worldPoint(point, 0));
@@ -1748,6 +1817,93 @@ function drawRouteChevrons(context, points, spacing = 72) {
   }
 }
 
+function fitCanvasText(context, text, maxWidth, maxSize = 25) {
+  const setSize = (size) => { context.font = `700 ${size}px system-ui, sans-serif`; };
+  const measuredWidth = () => {
+    const metrics = context.measureText(text);
+    return Math.max(metrics.width, (metrics.actualBoundingBoxLeft || 0) + (metrics.actualBoundingBoxRight || 0));
+  };
+  setSize(maxSize);
+  if (measuredWidth() <= maxWidth) return maxSize;
+  let low = 0, high = maxSize;
+  for (let step = 0; step < 18; step += 1) {
+    const middle = (low + high) / 2;
+    setSize(middle);
+    if (measuredWidth() <= maxWidth) low = middle; else high = middle;
+  }
+  const size = Math.max(0.01, Math.floor(low * 100) / 100);
+  setSize(size);
+  return size;
+}
+
+function drawMapFooter(context, {
+  name, pointCount, passDistanceMeters = 0, waypointCount = 0,
+  distanceKm, width, height, mapHeight,
+}) {
+  const margin = 36;
+  const usableWidth = width - margin * 2;
+  const credit = "Tool created by chiefmza";
+  const nameMaxWidth = Math.max(1, usableWidth * 0.52);
+  const stats = [
+    ["SELECTED / SOURCE POINTS", String(pointCount)],
+    ["PASS DISTANCE (M)", String(passDistanceMeters)],
+    ["GPX WAYPOINTS", String(waypointCount)],
+    ["ROUTE LENGTH (KM)", distanceKm.toFixed(2)],
+  ];
+
+  context.fillStyle = "#14212b";
+  context.fillRect(0, mapHeight, width, height - mapHeight);
+  context.textAlign = "left";
+  context.fillStyle = "#c9f75d";
+  context.font = "800 13px system-ui, sans-serif";
+  context.fillText("PLACE / ROUTE", margin, mapHeight + 27);
+  context.fillStyle = "#ffffff";
+  const nameFontSize = fitCanvasText(context, name, nameMaxWidth);
+  context.fillText(name, margin, mapHeight + 61, nameMaxWidth);
+
+  context.textAlign = "right";
+  context.font = '800 14px "Arial Rounded MT Bold", system-ui, sans-serif';
+  const creditWidth = context.measureText(credit).width + 20;
+  context.beginPath();
+  context.roundRect(width - margin - creditWidth, mapHeight + 19, creditWidth, 27, [9, 9, 3, 9]);
+  context.fillStyle = "#c9f75d";
+  context.fill();
+  context.lineWidth = 2;
+  context.strokeStyle = "#20202a";
+  context.stroke();
+  context.fillStyle = "#20202a";
+  context.fillText(credit, width - margin - 10, mapHeight + 38);
+
+  const dividerY = mapHeight + 77;
+  context.beginPath();
+  context.moveTo(margin, dividerY);
+  context.lineTo(width - margin, dividerY);
+  context.lineWidth = 2;
+  context.strokeStyle = "#5b52ff";
+  context.stroke();
+
+  const columnWidth = usableWidth / stats.length;
+  stats.forEach(([heading, value], index) => {
+    const centerX = margin + columnWidth * (index + 0.5);
+    context.textAlign = "center";
+    context.fillStyle = "#c9f75d";
+    context.font = "800 14px system-ui, sans-serif";
+    context.fillText(heading, centerX, mapHeight + 101);
+    context.fillStyle = "#ffffff";
+    context.font = "800 22px system-ui, sans-serif";
+    context.fillText(value, centerX, mapHeight + 127);
+  });
+
+  context.textAlign = "center";
+  context.fillStyle = "#fffefb";
+  context.font = "12px system-ui, sans-serif";
+  context.fillText("Map © OpenStreetMap contributors", width / 2, height - 8);
+  return {
+    nameFontSize, nameMaxWidth, stats, dividerY,
+    statHeadingY: mapHeight + 101, statValueY: mapHeight + 127, osmCreditY: height - 8,
+  };
+}
+
 async function downloadMapImage() {
   if (!currentRoute.length) return;
   const includeBoundary = elements.pngShowBoundary.checked;
@@ -1768,7 +1924,7 @@ async function downloadMapImage() {
   }
   const name = elements.parkName.value.trim() || "Unnamed route";
   const width = 1200;
-  const height = 800;
+  const height = 850;
   const canvas = document.createElement("canvas");
   canvas.width = Math.round(width * PNG_EXPORT_SCALE);
   canvas.height = Math.round(height * PNG_EXPORT_SCALE);
@@ -1818,39 +1974,15 @@ async function downloadMapImage() {
     }
 
     showOptimizationProgress(91, "Adding map details…");
-    context.fillStyle = "#14212b";
-    context.fillRect(0, view.mapHeight, width, height - view.mapHeight);
-    context.fillStyle = "#c9f75d";
-    context.font = "800 13px system-ui, sans-serif";
-    context.fillText("PLACE / ROUTE", 36, view.mapHeight + 31);
-    context.fillStyle = "#ffffff";
-    context.font = "700 25px system-ui, sans-serif";
-    context.save();
-    context.beginPath();
-    context.rect(36, view.mapHeight + 38, 700, 42);
-    context.clip();
-    context.fillText(name, 36, view.mapHeight + 70);
-    context.restore();
-    context.textAlign = "right";
-    context.font = "700 25px system-ui, sans-serif";
-    context.fillText(`${targetPoints.length} points   •   ${(routeDistance(currentRoute) / 1000).toFixed(2)} km`, width - 36, view.mapHeight + 57);
-    context.font = '800 14px "Arial Rounded MT Bold", system-ui, sans-serif';
-    const credit = "Tool created by chiefmza";
-    const creditWidth = context.measureText(credit).width + 20;
-    const creditX = width - 36 - creditWidth;
-    context.beginPath();
-    context.roundRect(creditX, view.mapHeight + 65, creditWidth, 27, [9, 9, 3, 9]);
-    context.fillStyle = "#c9f75d";
-    context.fill();
-    context.lineWidth = 2;
-    context.strokeStyle = "#20202a";
-    context.stroke();
-    context.fillStyle = "#20202a";
-    context.fillText(credit, width - 46, view.mapHeight + 84);
-    context.textAlign = "left";
-    context.fillStyle = "#fffefb";
-    context.font = "11px system-ui, sans-serif";
-    context.fillText("Map © OpenStreetMap contributors", 36, view.mapHeight + 89);
+    const passDistanceMeters = Number(elements.routeTolerance.value);
+    drawMapFooter(context, {
+      name,
+      pointCount: targetPoints.length,
+      passDistanceMeters: Number.isFinite(passDistanceMeters) ? passDistanceMeters : 0,
+      waypointCount: gpxWaypointCount(currentRoute),
+      distanceKm: routeDistance(currentRoute) / 1000,
+      width, height, mapHeight: view.mapHeight,
+    });
 
     showOptimizationProgress(96, "Saving the PNG…");
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
@@ -1938,5 +2070,5 @@ elements.clearButton.addEventListener("click", () => {
 window.GpxRouteCreator = {
   parseCoordinates, parseImportedFile, haversineMeters, pointToSegmentMeters, routeDistance,
   routeCoversTargets, simplifyRouteForTolerance, optimizeRoute,
-  parkNameFromResult, safeFilename, createGpx, exportView,
+  parkNameFromResult, safeFilename, createGpx, exportView, fitCanvasText, drawMapFooter, gpxWaypointCount,
 };
