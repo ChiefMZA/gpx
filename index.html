@@ -2,10 +2,10 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>GPX Route Creator V2</title>
   <meta name="description" content="Create optimized GPX routes from coordinates, preview them on a map, and download GPX, TXT, or PNG files.">
-  <meta name="theme-color" content="#6c63ff">
+  <meta name="theme-color" content="#5544d7">
   <link rel="canonical" href="https://chiefmza.github.io/gpx/">
   <meta property="og:type" content="website">
   <meta property="og:url" content="https://chiefmza.github.io/gpx/">
@@ -21,101 +21,175 @@
   <meta name="twitter:image" content="https://chiefmza.github.io/gpx/social-preview.png">
   <link rel="preconnect" href="https://unpkg.com">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-  <link rel="stylesheet" href="styles.css?v=2.0.8">
+  <link rel="stylesheet" href="styles.css?v=2.1.1">
+  <link rel="stylesheet" href="view-tweaks.css?v=2.1.1">
+
 </head>
-<body>
+<body data-view="edit">
+  <header class="app-header">
+    <div class="brand"><span class="brand-mark"><svg aria-hidden="true" width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.3"><circle cx="6" cy="19" r="3"/><path d="M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15"/><circle cx="18" cy="5" r="3"/></svg></span>Route Lab <span class="badge">V2</span></div>
+    <div class="row">
+      <span class="hint creator">by <b>chiefmza</b></span>
+      <button id="undo-edit" class="link" type="button" hidden>↶ Undo</button>
+      <button class="link" type="button" id="help">Help</button>
+    </div>
+  </header>
   <main class="app-shell">
-    <section class="control-panel">
-      <header class="app-header">
-        <div class="brand-mark" aria-hidden="true">⌁</div>
-        <div>
-          <p class="eyebrow">ROUTE LAB <span>V2</span></p>
-          <h1>Plot. Optimize. Go.</h1>
-          <p class="intro">Drop the points. We’ll handle the route.</p>
-        </div>
-      </header>
+    <section class="control-panel" aria-label="Route controls">
+      <button id="sheet-toggle" type="button" aria-expanded="true" aria-controls="editor">Show more map</button>
+      <div id="editor">
 
-      <div class="label-row coordinate-label">
-        <label for="coordinates">Coordinates</label>
-        <div class="label-actions">
-          <input id="file-input" type="file" hidden>
-          <button id="import-button" class="import-button" type="button"><span>＋</span> Import file</button>
-          <button id="clear-button" class="text-button" type="button">Clear</button>
+        <div class="between route-only">
+          <h1 id="editor-heading">Route editor</h1>
+          <button id="return-route" type="button" class="link" hidden>Back to preview</button>
         </div>
-      </div>
-      <textarea id="coordinates" rows="12" spellcheck="false" placeholder="35.6285, 139.6228&#10;35.6291, 139.6242&#10;35.6278, 139.6250"></textarea>
-      <p id="import-note" class="hint">Paste <code>lat,lon</code> lines or import a GPX/TXT file.</p>
+        <section class="ready-only">
+          <div class="between"><small class="kicker">Route ready</small><div class="row"><button type="button" id="ready-import-button" class="link">Import file</button><button type="button" id="edit-route" class="link">Edit route</button></div></div>
+          <h1 id="ready-name">Unnamed route</h1>
+          <div class="between"><p class="hint" id="ready-count"></p><button id="rename" class="link" type="button">Rename</button></div>
+          <div id="mobile-ready-metrics" aria-label="Route summary">
+            <span><b id="mobile-ready-distance">—</b><small>Loop length</small></span>
+            <span><b id="mobile-ready-waypoints">0</b><small>GPX visits</small></span>
+            <span><b id="mobile-ready-pass">0 m</b><small>Pass distance</small></span>
+          </div>
+          <div class="summary-box">
+            <div class="between"><b id="ready-coordinates">Coordinates</b><button type="button" class="link" id="edit-all">Edit all</button></div>
+            <ol id="coord-preview"></ol>
+          </div>
+        </section>
+        <div class="privacy">
+          <label><input id="auto-lookup" type="checkbox" checked> Look up names automatically</label>
+          <p class="hint">Sends coordinates to Nominatim and Overpass. Map tiles still load when this is off.</p>
+        </div>
+        <div class="inputs">
+          <div class="between">
+            <label for="coordinates"><span class="route-only">Coordinates</span></label>
+            <div class="row">
+              <button id="import-button" type="button" class="link">Import file</button>
+              <input id="file-input" type="file" accept=".gpx,.txt,.xml" hidden>
+              <button id="clear-button" class="link" type="button">Clear</button>
+            </div>
+          </div>
+          <div class="coordinate-field">
+            <pre id="line-numbers" aria-hidden="true">1</pre>
+            <textarea id="coordinates" rows="5" wrap="off" spellcheck="false" aria-describedby="import-note issue-count" placeholder="40.753580, -73.983670"></textarea>
+          </div>
+          <p id="import-note" class="hint">Paste latitude, longitude pairs or import GPX/TXT.</p>
+          <div id="issues" hidden>
+            <strong id="issue-count" role="status"></strong>
+            <div id="issue-list"></div>
+          </div>
+        </div>
 
-      <label class="park-label" for="park-name">Place name</label>
-      <div class="field-row">
-        <input id="park-name" type="text" placeholder="Auto-detected after coordinates are added" autocomplete="off">
-        <button id="lookup-button" class="secondary icon-button" type="button" title="Find place name again">↻</button>
-      </div>
-      <p id="lookup-note" class="hint">Parks preferred; gardens, malls, plazas, and other gathering places supported. The name stays editable.</p>
-      <div id="boundary-tools" class="boundary-tools" hidden>
-        <button id="edit-osm-boundary" class="secondary" type="button">Edit OSM boundary</button>
-        <button id="reset-osm-boundary" class="secondary" type="button" hidden>Reset OSM boundary</button>
-      </div>
+        <section class="title-fields">
+          <label for="park-name">Place name</label>
+          <div class="field-row">
+            <input id="park-name" type="text" placeholder="Name your route" autocomplete="off">
+            <button id="lookup-button" type="button" aria-label="Look up name from coordinates" title="Look up name from coordinates">↻</button>
+          </div>
+          <p id="lookup-note" class="hint" role="status">The name stays editable.</p>
+          <span class="hint" id="name-suggestion" hidden></span>
+          <select id="name-choices" hidden aria-label="Other matching places"></select>
+          <button type="button" id="use-suggestion" class="link" hidden>Use suggested name</button>
+          <div id="boundary-tools" hidden>
+            <button id="edit-osm-boundary" type="button">Edit OSM boundary</button>
+            <button id="reset-osm-boundary" type="button" hidden>Reset OSM boundary</button>
+          </div>
+        </section>
+        <div class="tolerance-field">
+          <label for="route-tolerance" class="between">Pass distance <small>0–80 metres</small></label>
+          <div class="unit"><input id="route-tolerance" type="number" min="0" max="80" step="1" value="0" inputmode="decimal" aria-describedby="route-tolerance-note"><span>m</span></div>
+          <p id="route-tolerance-note" class="hint">0 m visits every point. Larger values allow nearby passes.</p>
+          <button id="build-button" class="primary route-only" type="button">Build optimized route</button>
+        </div>
+        <div class="ready-only hint">Straight lines between points. Check paths before walking.</div>
 
-      <div class="tolerance-field">
-        <label for="route-tolerance">Pass distance</label>
-        <div class="tolerance-input">
-          <input id="route-tolerance" type="number" min="0" max="80" step="1" value="0" inputmode="decimal" aria-describedby="route-tolerance-note">
-          <span>metres</span>
-        </div>
-        <p id="route-tolerance-note" class="hint">Choose 0–80 m. 0 m visits every point; larger values let the route pass nearby and re-optimize automatically.</p>
       </div>
-      <button id="build-button" class="primary" type="button"><span>✦</span> Build optimized route</button>
+      <div id="dock">
+        <div id="actions" hidden>
+          <div class="between"><b>Export route</b><small id="export-count"></small></div>
+          <button id="gpx-button" class="primary" type="button">↓ Download GPX</button>
+          <div class="halves">
+            <button id="txt-button" title="Same GPX XML saved with a .txt extension" type="button">GPX as TXT</button>
+            <button id="png-open" type="button">Map PNG</button>
+          </div>
+        </div>
 
-      <div id="actions" class="actions" hidden>
-        <button id="gpx-button" class="secondary" type="button">Download GPX</button>
-        <button id="txt-button" class="secondary" type="button">Download GPX as TXT</button>
-        <button id="image-button" class="secondary" type="button">Download map PNG</button>
-        <div class="png-options" aria-label="PNG image options">
-          <label><input id="png-show-boundary" type="checkbox" checked> Show OSM boundary</label>
-          <label><input id="png-show-pins" type="checkbox" checked> Show route pins</label>
+        <p id="status" class="status" role="status"><span class="status-dot"></span><span id="status-text">Ready for coordinates.</span></p>
+        <div id="optimization-progress" class="optimization-progress" hidden>
+          <div class="optimization-progress-label"><span id="optimization-stage">Preparing route…</span><strong id="optimization-percent">0%</strong></div>
+          <div id="optimization-track" class="optimization-track" role="progressbar" aria-label="Route optimization progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
+            <span id="optimization-fill"></span>
+          </div>
         </div>
-      </div>
-      <p id="status" class="status" role="status"><span class="status-dot"></span><span id="status-text">Ready for coordinates.</span></p>
-      <div id="optimization-progress" class="optimization-progress" hidden>
-        <div class="optimization-progress-label"><span id="optimization-stage">Preparing route…</span><strong id="optimization-percent">0%</strong></div>
-        <div id="optimization-track" class="optimization-track" role="progressbar" aria-label="Route optimization progress" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0">
-          <span id="optimization-fill"></span>
-        </div>
+        <button id="retry-png" type="button" hidden>Retry PNG</button>
+        <button type="button" id="cancel-build-button" hidden>Cancel build</button>
+        <button type="button" id="revert-distance-button" hidden>Revert distance</button>
       </div>
     </section>
-
     <section class="map-panel" aria-label="Route preview">
       <div id="map"></div>
       <button id="map-add-button" class="map-add-button" type="button" hidden>＋ Add/Edit Points</button>
       <div id="map-add-hint" class="map-mode-hint" hidden>Click map to add · click a marker to remove</div>
+      <div class="map-tools">
+        <button id="fit" type="button">Fit view</button>
+        <button id="layers" type="button" aria-expanded="false" aria-controls="layer-menu">Layers</button>
+        <div id="layer-menu" hidden>
+          <label><input type="checkbox" id="layer-pins" checked> Route pins</label>
+          <label><input type="checkbox" id="layer-outline" checked> Place outline</label>
+          <label><input type="checkbox" id="layer-line" checked> Route line</label>
+        </div>
+      </div>
       <div id="empty-map" class="empty-map">
+        <div class="input-repair">
+          <h2>Check your coordinates</h2>
+          <p id="repair-summary"></p>
+          <button id="first-issue" type="button" class="green">Go to first error</button>
+        </div>
         <div>
-          <span class="map-icon">⌖</span>
-          <strong>Your points will appear here</strong>
-          <span>Add coordinates to preview their pins.</span>
+          <img src="route-preview.svg" alt="" width="422" height="233">
+          <h2>Where do you want to start?</h2>
+          <p class="intro">Paste coordinates, import a GPX file or try an example.</p>
+          <div class="row">
+            <button class="green" id="map-start" type="button">Import GPX / TXT</button>
+            <button id="sample" type="button">Try sample route</button>
+          </div>
         </div>
       </div>
       <footer id="map-footer" class="map-footer">
-        <div>
-          <span id="footer-label" class="footer-label">ROUTE READY</span>
-          <strong id="footer-name">Not set</strong>
-        </div>
-        <div class="footer-stats">
-          <div class="footer-numbers">
-            <span><b id="footer-points">0</b><small>selected / source points</small></span>
-            <span><b id="footer-pass-distance">0</b><small>pass distance (m)</small></span>
-            <span><b id="footer-waypoints">0</b><small>GPX waypoints</small></span>
-            <span><b id="footer-distance">0.00</b><small>route length (km)</small></span>
-          </div>
-          <small>Tool created by chiefmza</small>
-          <span class="map-credit">Map © OpenStreetMap contributors</span>
+        <div class="place-stat"><span id="footer-label" class="badge">Getting started</span><strong id="footer-name">Unnamed route</strong></div>
+        <div class="footer-numbers">
+          <span><b id="footer-points">0</b><small>Source points</small></span>
+          <span><b id="footer-pass-distance">0</b><small>Pass distance (m)</small></span>
+          <span><b id="footer-waypoints">0</b><small>GPX visits</small></span>
+          <span><b id="footer-distance">0.00</b><small>Loop length (km)</small></span>
         </div>
       </footer>
+
     </section>
   </main>
+  <dialog id="png-settings" aria-labelledby="png-title">
+    <h2 id="png-title">Export map PNG</h2>
+    <p id="boundary-state" class="hint"></p>
+    <label><input id="png-show-boundary" type="checkbox" checked> Show OSM boundary</label>
+    <label><input id="png-show-pins" type="checkbox" checked> Show route pins</label>
+    <p class="hint">The map previews these layers. The exported image uses the full route and its statistics.</p>
+    <div class="row"><button type="button" data-close>Cancel</button><button id="image-button" class="primary" type="button">Download PNG</button></div>
+  </dialog>
+  <dialog id="help-panel" aria-labelledby="help-title">
+    <h2 id="help-title">Using Route Lab</h2>
+    <p>Paste one latitude, longitude pair per line, or import GPX or TXT. For mixed GPX files, waypoints take priority over routes and tracks.</p>
 
+    <p>Place suggestions are ranked by how many route points fall inside each mapped venue. Preview another outline from the list, then choose Use suggested name to replace the title.</p>
+    <p>Pass distance controls how closely the loop must approach each point. Lines between points may cross obstacles. Check local paths before walking.</p>
+    <p>GPX as TXT saves the same XML. Multi-point routes include a final waypoint back at the start.</p>
+    <p>Map tiles come from OpenStreetMap. Place lookup sends coordinates to Nominatim and Overpass. Turn off automatic name lookup before pasting to skip place requests.</p>
+    <button type="button" data-close>Close</button>
+  </dialog>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="app.js?v=2.0.9"></script>
+  <script src="app.js?v=2.1.1"></script>
+  <script src="editor.js?v=2.1.1"></script>
+  <script src="view-tweaks.js?v=2.1.1"></script>
+
 </body>
 </html>

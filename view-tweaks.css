@@ -1,0 +1,44 @@
+/* Approved V2 route and validation views. */
+#mobile-ready-metrics { display: none; }
+#ready-name { overflow-wrap: anywhere; }
+.input-repair #issue-list { width: 100%; max-height: min(32vh, 300px); }
+.input-repair #issue-list button { font-size: 15px; }
+body.input-errors #coordinates { min-height: 185px; }
+@media (max-width: 800px) {
+  body[data-view="ready"]:not(.collapsed) .control-panel { height: min(48dvh, 408px); }
+  body[data-view="ready"] .ready-only > .between:first-child { min-height: 18px; }
+}
+body.input-errors .title-fields { display: none !important; }
+body.input-errors .tolerance-field > :not(#build-button) { display: none; }
+body.input-errors #build-button { margin-top: 12px; }
+
+@media (min-width: 801px) {
+  body[data-view="ready"] #ready-import-button { display: inline-flex; }
+}
+
+@media (max-width: 800px) {
+  body[data-view="ready"] :is(#ready-import-button, #edit-route) { display: none; }
+  body[data-view="ready"] .map-footer { display: none; }
+  body[data-view="ready"] #mobile-ready-metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    margin: 5px 0;
+    padding: 6px 4px;
+    border: 1px solid #d8d4ce;
+    border-radius: 12px;
+    background: #f4f1e9;
+  }
+  body[data-view="ready"] #mobile-ready-metrics span {
+    display: grid;
+    gap: 2px;
+    min-width: 0;
+    text-align: center;
+  }
+  body[data-view="ready"] #mobile-ready-metrics span + span { border-left: 1px solid #d8d4ce; }
+  body[data-view="ready"] #mobile-ready-metrics b { font-size: 18px; line-height: 1.2; }
+  body[data-view="ready"] #mobile-ready-metrics small { font-size: 12px; }
+  body[data-view="ready"] #ready-name { font-size: 22px; }
+  body[data-view="ready"] .summary-box { display: block; margin-top: 0; }
+  body[data-view="ready"] .summary-box #coord-preview { display: none; }
+}

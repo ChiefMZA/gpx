@@ -8,6 +8,9 @@ const LARGE_ROUTE_SEED_LIMIT = 64;
 const LARGE_ROUTE_CANDIDATE_LIMIT = 16;
 const LARGE_ROUTE_TWO_OPT_PASSES = 12;
 const LARGE_ROUTE_RELOCATION_LIMIT = 32;
+// A dense Float64 distance matrix uses 8*n² bytes. Keep browser jobs below
+// roughly 32 MB before the route worker starts allocating one.
+const MAX_ROUTE_POINTS = 2000;
 const MAX_ROUTE_TOLERANCE_METERS = 80;
 const ROUTE_LINE_WIDTH = 5;
 const PNG_DPI = 100;
@@ -24,6 +27,10 @@ const elements = {
   coordinates: document.querySelector("#coordinates"),
   lookupButton: document.querySelector("#lookup-button"),
   lookupNote: document.querySelector("#lookup-note"),
+  autoLookup: document.querySelector("#auto-lookup"),
+  nameSuggestion: document.querySelector("#name-suggestion"),
+  useSuggestion: document.querySelector("#use-suggestion"),
+  nameChoices: document.querySelector("#name-choices"),
   importButton: document.querySelector("#import-button"),
   fileInput: document.querySelector("#file-input"),
   importNote: document.querySelector("#import-note"),
@@ -33,9 +40,12 @@ const elements = {
   resetOsmBoundary: document.querySelector("#reset-osm-boundary"),
   buildButton: document.querySelector("#build-button"),
   routeTolerance: document.querySelector("#route-tolerance"),
+  routeToleranceNote: document.querySelector("#route-tolerance-note"),
   gpxButton: document.querySelector("#gpx-button"),
   txtButton: document.querySelector("#txt-button"),
   imageButton: document.querySelector("#image-button"),
+  pngOpen: document.querySelector("#png-open"),
+  retryPngButton: document.querySelector("#retry-png"),
   pngShowBoundary: document.querySelector("#png-show-boundary"),
   pngShowPins: document.querySelector("#png-show-pins"),
   mapAddButton: document.querySelector("#map-add-button"),
@@ -48,6 +58,8 @@ const elements = {
   optimizationPercent: document.querySelector("#optimization-percent"),
   optimizationTrack: document.querySelector("#optimization-track"),
   optimizationFill: document.querySelector("#optimization-fill"),
+  cancelBuildButton: document.querySelector("#cancel-build-button"),
+  revertDistanceButton: document.querySelector("#revert-distance-button"),
   emptyMap: document.querySelector("#empty-map"),
   footerName: document.querySelector("#footer-name"),
   footerLabel: document.querySelector("#footer-label"),
@@ -66,6 +78,8 @@ let inputPreviewPoints = [];
 let lookupTimer = null;
 let lastLookupSignature = "";
 let lookupRequestId = 0;
+let titleSource = "empty";
+let suggestedPlace = null;
 let mapAddMode = false;
 let pendingMapPoints = [];
 let osmBoundaryOriginal = [];
@@ -78,7 +92,217 @@ let osmBoundaryMetadata = null;
 let optimizationProgressTimer = null;
 let toleranceTimer = null;
 let routeBuildGeneration = 0;
+let activeOptimization = null;
+let routeBuildInFlight = false;
+let successfulBuildSignature = "";
+let successfulBuildPointsSignature = "";
+let successfulBuildTolerance = null;
 const containingParkCache = new Map();
+
+function routePointsSignature(points) {
+  return points.map((point) => `${Number(point.lat).toFixed(6)},${Number(point.lon).toFixed(6)}`).join("|");
+}
+
+function routeBuildSignature(points, tolerance) {
+  return `${routePointsSignature(points)}|${Number(tolerance).toFixed(3)}`;
+}
+
+function readRouteTolerance() {
+  const raw = String(elements.routeTolerance?.value || "").trim();
+  if (!raw) return NaN;
+  const value = Number(raw);
+  return Number.isFinite(value) ? value : NaN;
+}
+
+function currentRoutePointsSignature() {
+  try {
+    return routePointsSignature(parseCoordinates(elements.coordinates.value).points);
+  } catch (_) {
+    return "";
+  }
+}
+
+function routeIsExportable() {
+  if (routeBuildInFlight || !currentRoute.length || !successfulBuildSignature) return false;
+  try {
+    const parsed = parseCoordinates(elements.coordinates.value);
+    return successfulBuildSignature === routeBuildSignature(parsed.points, readRouteTolerance());
+  } catch (_) {
+    return false;
+  }
+}
+
+function notifyRouteLabState(state) {
+  if (state === "built") window.routeLabUI?.built?.();
+  else window.routeLabUI?.editing?.();
+}
+
+function setExportControls(enabled) {
+  for (const control of [elements.gpxButton, elements.txtButton, elements.imageButton, elements.pngOpen]) {
+    if (control) control.disabled = !enabled;
+  }
+}
+
+function setDistanceRecoveryVisible(visible) {
+  if (elements.revertDistanceButton) elements.revertDistanceButton.hidden = !visible;
+}
+
+function setBuildCancellationVisible(visible) {
+  if (!elements.cancelBuildButton) return;
+  elements.cancelBuildButton.hidden = !visible;
+  elements.cancelBuildButton.disabled = !visible;
+}
+
+function setToleranceNote(message, error = false) {
+  if (!elements.routeToleranceNote) return;
+  elements.routeToleranceNote.textContent = message;
+  elements.routeToleranceNote.classList.toggle("error", error);
+}
+
+function setPngRetryVisible(visible) {
+  if (elements.retryPngButton) elements.retryPngButton.hidden = !visible;
+}
+
+function canRevertTolerance() {
+  return Number.isFinite(successfulBuildTolerance)
+    && currentRoute.length > 0
+    && successfulBuildPointsSignature
+    && currentRoutePointsSignature() === successfulBuildPointsSignature;
+}
+
+function revertRouteTolerance() {
+  if (routeBuildInFlight || !canRevertTolerance()) return;
+  clearTimeout(toleranceTimer);
+  toleranceTimer = null;
+  elements.routeTolerance.value = String(successfulBuildTolerance);
+  let parsed;
+  try {
+    parsed = parseCoordinates(elements.coordinates.value);
+  } catch (_) {
+    return;
+  }
+  successfulBuildSignature = routeBuildSignature(parsed.points, successfulBuildTolerance);
+  elements.actions.hidden = false;
+  elements.mapAddButton.hidden = false;
+  elements.footerLabel.textContent = "ROUTE READY";
+  updateFooter();
+  setExportControls(true);
+  setDistanceRecoveryVisible(false);
+  setToleranceNote("Pass distance restored. Downloads are ready.");
+  showStatus(`Pass distance restored to ${successfulBuildTolerance} m. The last successful route is ready.`);
+  notifyRouteLabState("built");
+}
+
+function cancelRouteBuild() {
+  const wasInFlight = routeBuildInFlight || Boolean(activeOptimization);
+  clearTimeout(toleranceTimer);
+  toleranceTimer = null;
+  routeBuildGeneration += 1;
+  routeBuildInFlight = false;
+  if (activeOptimization) {
+    activeOptimization.cancel?.();
+    activeOptimization = null;
+  }
+  if (wasInFlight) {
+    const canRestore = canRevertTolerance();
+    hideOptimizationProgress();
+    showStatus("Route build cancelled. Your coordinates are still editable.");
+    elements.buildButton.disabled = false;
+    setBuildCancellationVisible(false);
+    setPngRetryVisible(false);
+    elements.footerLabel.textContent = "Build cancelled";
+    setToleranceNote(canRestore ? "Revert to the previous distance or build again." : "Build again when ready.");
+    setDistanceRecoveryVisible(canRestore);
+  }
+}
+
+function nameLookupEnabled() {
+  return !elements.autoLookup || elements.autoLookup.checked !== false;
+}
+
+function clearSuggestedPlace() {
+  suggestedPlace = null;
+  if (elements.nameSuggestion) {
+    elements.nameSuggestion.textContent = "";
+    elements.nameSuggestion.hidden = true;
+  }
+  if (elements.useSuggestion) {
+    elements.useSuggestion.hidden = true;
+    elements.useSuggestion.disabled = true;
+  }
+  if (elements.nameChoices) {
+    elements.nameChoices.replaceChildren();
+    elements.nameChoices.hidden = true;
+  }
+}
+
+function setSuggestedPlace(name, details = {}) {
+  const cleanName = String(name || "").trim();
+  const choices = Array.isArray(details.choices) && details.choices.length
+    ? details.choices : (cleanName ? [{ name: cleanName, ...details }] : []);
+  suggestedPlace = cleanName ? { name: cleanName, ...details, choices } : null;
+  if (elements.nameSuggestion) {
+    const coverage = Number.isFinite(details.coverageCount) && details.coverageTotal
+      ? ` · ${details.coverageCount}/${details.coverageTotal} route points` : "";
+    elements.nameSuggestion.textContent = choices.length > 1
+      ? `${choices.length} mapped venues · choose by coverage`
+      : cleanName ? `Suggested: ${cleanName}${coverage}` : "";
+    elements.nameSuggestion.hidden = !cleanName;
+  }
+  if (elements.useSuggestion) {
+    elements.useSuggestion.hidden = !cleanName;
+    elements.useSuggestion.disabled = !cleanName;
+  }
+  if (elements.nameChoices) {
+    elements.nameChoices.replaceChildren();
+    choices.forEach((choice, index) => {
+      const option = document.createElement("option");
+      option.value = String(index);
+      const coverage = Number.isFinite(choice.coverageCount) && Number.isFinite(choice.coverageTotal)
+        ? ` (${choice.coverageCount}/${choice.coverageTotal} route points)` : "";
+      option.textContent = `${choice.name}${coverage}`;
+      elements.nameChoices.append(option);
+    });
+    elements.nameChoices.hidden = choices.length < 2;
+    elements.nameChoices.value = "0";
+  }
+}
+
+function useSuggestedPlace() {
+  if (!suggestedPlace) return;
+  const name = suggestedPlace.name;
+  lookupRequestId += 1;
+  elements.lookupButton.disabled = false;
+  elements.lookupButton.textContent = "↻";
+  setExplicitTitle(name, "adopted");
+  updateFooter();
+  if (elements.lookupNote) {
+    elements.lookupNote.classList.remove("error");
+    elements.lookupNote.textContent = `Using suggested place: ${name}.`;
+  }
+}
+
+function setExplicitTitle(value, source = "manual") {
+  const title = String(value || "").trim();
+  elements.parkName.value = title;
+  titleSource = title ? source : "empty";
+  clearSuggestedPlace();
+  updateFooter();
+  return title;
+}
+
+function chooseSuggestedPlace(index) {
+  const choice = suggestedPlace?.choices?.[Number(index)];
+  if (!choice) return;
+  const selectedIndex = Number(index);
+  lookupRequestId += 1;
+  elements.lookupButton.disabled = false;
+  elements.lookupButton.textContent = "↻";
+  setSuggestedPlace(choice.name, { ...choice, choices: suggestedPlace.choices });
+  if (elements.nameChoices) elements.nameChoices.value = String(selectedIndex);
+  elements.lookupNote.textContent = "Previewing this place. Use the suggestion to change your route name.";
+  if (choice.boundary?.length) setOsmBoundary(choice.boundary, { name: choice.name, osmType: choice.osmType, osmId: choice.osmId });
+}
 
 const map = L.map("map", { zoomControl: false, attributionControl: true, preferCanvas: true }).setView([20, 0], 2);
 L.control.zoom({ position: "bottomleft" }).addTo(map);
@@ -254,7 +478,8 @@ function parseCoordinates(text) {
   }
 
   const points = [];
-  const seen = new Set();
+  const seen = new Map();
+  const issues = [];
   let duplicates = 0;
 
   text.split(/\r?\n/).forEach((rawLine, index) => {
@@ -262,28 +487,36 @@ function parseCoordinates(text) {
     if (!line) return;
     const unwrapped = line.replace(/^[\[(]\s*/, "").replace(/\s*[\])]$/, "");
     const parts = unwrapped.split(/\s*(?:,|;|\t)\s*|\s+/).filter(Boolean);
-    if (parts.length !== 2 || parts.some((part) => part === "")) {
-      throw new Error(`Line ${index + 1} must contain one latitude/longitude pair.`);
-    }
-    const lat = Number(parts[0]);
-    const lon = Number(parts[1]);
-    if (!Number.isFinite(lat) || !Number.isFinite(lon)) {
-      throw new Error(`Line ${index + 1} contains a non-numeric value.`);
-    }
-    if (lat < -90 || lat > 90 || lon < -180 || lon > 180) {
-      throw new Error(`Line ${index + 1} is outside the valid latitude/longitude range.`);
+    const [lat, lon] = parts.map(Number);
+    let message;
+    if (parts.length !== 2) message = "Enter one latitude, longitude pair.";
+    else if (!Number.isFinite(lat)) message = "Latitude must be a number.";
+    else if (!Number.isFinite(lon)) message = "Longitude must be a number.";
+    else if (Math.abs(lat) > 90) message = "Latitude must be between −90 and 90.";
+    else if (Math.abs(lon) > 180) message = "Longitude must be between −180 and 180.";
+    if (message) {
+      issues.push({ line: index + 1, kind: "error", message });
+      return;
     }
     const key = `${lat},${lon}`;
     if (seen.has(key)) {
+      issues.push({ line: index + 1, kind: "duplicate", message: `Duplicate of line ${seen.get(key)}. Counted once.` });
       duplicates += 1;
       return;
     }
-    seen.add(key);
+    seen.set(key, index + 1);
     points.push({ lat, lon });
   });
 
+  const first = issues.find((item) => item.kind === "error");
+  if (first) {
+    const error = new Error(`Line ${first.line} · ${first.message}`);
+    error.issues = issues;
+    error.validCount = points.length;
+    throw error;
+  }
   if (!points.length) throw new Error("Enter at least one coordinate.");
-  return { points, duplicates };
+  return { points, duplicates, issues };
 }
 
 function looksLikeXmlCoordinates(text) {
@@ -788,8 +1021,11 @@ function optimizeRoute(points) {
 }
 
 function optimizeRouteAsync(points, reportProgress = null) {
-  if (points.length <= FULL_HEURISTIC_START_LIMIT || typeof Worker === "undefined") {
+  if (points.length <= FULL_HEURISTIC_START_LIMIT) {
     return Promise.resolve(optimizeRoute(points));
+  }
+  if (typeof Worker === "undefined") {
+    return Promise.reject(new Error("This route is too large for this browser to optimize without a Web Worker. Try a smaller route or enable worker support."));
   }
   const workerSource = `
     "use strict";
@@ -831,22 +1067,45 @@ function optimizeRouteAsync(points, reportProgress = null) {
   `;
   const workerUrl = URL.createObjectURL(new Blob([workerSource], { type: "text/javascript" }));
   return new Promise((resolve, reject) => {
-    const worker = new Worker(workerUrl);
+    let worker;
+    try {
+      worker = new Worker(workerUrl);
+    } catch (error) {
+      URL.revokeObjectURL(workerUrl);
+      reject(new Error(error.message || "Route optimization worker could not start."));
+      return;
+    }
+    const job = { worker, cancelled: false, settled: false };
+    activeOptimization = job;
     const cleanup = () => {
       worker.terminate();
       URL.revokeObjectURL(workerUrl);
+      if (activeOptimization === job) activeOptimization = null;
+    };
+    job.cleanup = cleanup;
+    job.cancel = () => {
+      if (job.cancelled || job.settled) return;
+      job.cancelled = true;
+      cleanup();
+      job.settled = true;
+      reject(new Error("Route optimization cancelled."));
     };
     worker.onmessage = ({ data }) => {
+      if (job.cancelled) return;
       if (data?.type === "progress") {
         if (reportProgress) reportProgress(data.percent, data.stage);
         return;
       }
       cleanup();
+      job.settled = true;
       if (data?.error) reject(new Error(data.error));
+      else if (!Array.isArray(data?.indexes)) reject(new Error("Route optimization returned an invalid result."));
       else resolve(data.indexes.map((index) => points[index]));
     };
     worker.onerror = (event) => {
+      if (job.cancelled) return;
       cleanup();
+      job.settled = true;
       reject(new Error(event.message || "Route optimization worker failed."));
     };
     worker.postMessage(points);
@@ -863,6 +1122,12 @@ function showOptimizationProgress(percent, stage) {
   elements.optimizationTrack.setAttribute("aria-valuenow", String(value));
 }
 
+function hideOptimizationProgress() {
+  clearTimeout(optimizationProgressTimer);
+  optimizationProgressTimer = null;
+  elements.optimizationProgress.hidden = true;
+}
+
 function finishOptimizationProgress(stage = "Route ready") {
   showOptimizationProgress(100, stage);
   optimizationProgressTimer = setTimeout(() => { elements.optimizationProgress.hidden = true; }, 1400);
@@ -876,9 +1141,9 @@ function showStatus(message, error = false) {
 function getInputPoints() {
   try {
     const parsed = parseCoordinates(elements.coordinates.value);
-    elements.coordinates.value = parsed.points.map((point) => `${formatNumber(point.lat)},${formatNumber(point.lon)}`).join("\n");
     if (parsed.kind === "GPX") {
-      if (!elements.parkName.value.trim() && parsed.metadataName) elements.parkName.value = parsed.metadataName;
+      elements.coordinates.value = parsed.points.map((point) => `${formatNumber(point.lat)},${formatNumber(point.lon)}`).join("\n");
+      if (!elements.parkName.value.trim() && parsed.metadataName) setExplicitTitle(parsed.metadataName, "imported");
       const duplicateText = parsed.duplicates ? ` ${parsed.duplicates} duplicate(s) removed.` : "";
       const ignoredTrackText = parsed.ignoredTrackpoints ? ` ${parsed.ignoredTrackpoints} trackpoint(s) ignored.` : "";
       elements.importNote.textContent = `GPX extracted: ${parsed.points.length} coordinates.${duplicateText}${ignoredTrackText}`;
@@ -894,7 +1159,7 @@ function getInputPoints() {
 function updateFooter() {
   elements.footerName.textContent = elements.parkName.value.trim() || "Unnamed route";
   const sourceCount = routeTargets.length || currentRoute.length || inputPreviewPoints.length;
-  const passDistance = Number(elements.routeTolerance.value);
+  const passDistance = readRouteTolerance();
   elements.footerPoints.textContent = String(sourceCount);
   elements.footerPassDistance.textContent = Number.isFinite(passDistance) ? String(passDistance) : "—";
   elements.footerWaypoints.textContent = String(gpxWaypointCount(currentRoute));
@@ -913,7 +1178,7 @@ function setMapAddMode(active) {
   if (active && osmBoundaryEditMode) finishOsmBoundaryEditing();
   mapAddMode = active && !elements.mapAddButton.hidden;
   elements.mapAddButton.classList.toggle("is-active", mapAddMode);
-  elements.mapAddButton.textContent = mapAddMode ? "✓ Finish editing" : "＋ Add/Edit Points";
+  elements.mapAddButton.textContent = mapAddMode ? "✓ Finish editing" : "✎ Edit points";
   map.getContainer().classList.toggle("map-add-active", mapAddMode);
   elements.mapAddHint.hidden = !mapAddMode;
   if (mapAddMode) showStatus("Click anywhere on the map to add one or more points.");
@@ -1019,15 +1284,19 @@ function removeCoordinatePoint(point) {
     showStatus("Keep at least one point in the route.", true);
     return;
   }
+  window.routeLabUI?.remember();
   parsed.points.splice(removeIndex, 1);
   routeTargets = [...parsed.points];
   elements.coordinates.value = parsed.points.map((item) => `${formatNumber(item.lat)},${formatNumber(item.lon)}`).join("\n");
+  refreshRouteSuggestion();
   pendingMapPoints = pendingMapPoints.filter((item) => haversineMeters(item, point) >= 1);
   currentRoute = currentRoute.filter((item) => haversineMeters(item, point) >= 1);
   drawPendingMapPoints();
   if (currentRoute.length) drawRoute();
   map.closePopup();
   elements.actions.hidden = true;
+  setExportControls(false);
+  setPngRetryVisible(false);
   elements.footerLabel.textContent = "REBUILD NEEDED";
   elements.footerPoints.textContent = String(parsed.points.length);
   elements.footerDistance.textContent = "—";
@@ -1036,7 +1305,7 @@ function removeCoordinatePoint(point) {
 
 function addPointFromMap(event) {
   if (!mapAddMode || !currentRoute.length) return;
-  const point = { lat: event.latlng.lat, lon: event.latlng.lng };
+  const point = { lat: event.latlng.lat, lon: event.latlng.wrap().lng };
   let parsed;
   try {
     parsed = parseCoordinates(elements.coordinates.value);
@@ -1049,11 +1318,15 @@ function addPointFromMap(event) {
   }
 
   const formatted = `${point.lat.toFixed(6)},${point.lon.toFixed(6)}`;
+  window.routeLabUI?.remember();
   elements.coordinates.value = `${elements.coordinates.value.trim()}\n${formatted}`.trim();
+  refreshRouteSuggestion();
   pendingMapPoints.push(point);
   drawPendingMapPoints();
 
   elements.actions.hidden = true;
+  setExportControls(false);
+  setPngRetryVisible(false);
   elements.footerLabel.textContent = "REBUILD NEEDED";
   elements.footerPoints.textContent = String(parsed.points.length + 1);
   elements.footerDistance.textContent = "—";
@@ -1061,12 +1334,22 @@ function addPointFromMap(event) {
 }
 
 function invalidateRoute(message = "") {
+  cancelRouteBuild();
+  hideOptimizationProgress();
   routeBuildGeneration += 1;
   elements.buildButton.disabled = false;
   const hadBuiltRoute = currentRoute.length > 0 || !elements.actions.hidden;
   currentRoute = [];
   routeTargets = [];
   elements.actions.hidden = true;
+  successfulBuildSignature = "";
+  successfulBuildPointsSignature = "";
+  successfulBuildTolerance = null;
+  setExportControls(false);
+  setDistanceRecoveryVisible(false);
+  setBuildCancellationVisible(false);
+  setPngRetryVisible(false);
+  notifyRouteLabState("editing");
   setMapAddMode(false);
   elements.mapAddButton.hidden = true;
   clearPendingMapPoints();
@@ -1079,7 +1362,7 @@ function invalidateRoute(message = "") {
   inputMarkerLayer = null;
   inputPreviewPoints = [];
   elements.emptyMap.hidden = false;
-  elements.footerLabel.textContent = "ROUTE READY";
+  elements.footerLabel.textContent = "Waiting for points";
   updateFooter();
   if (message && hadBuiltRoute) showStatus(message);
 }
@@ -1156,29 +1439,71 @@ function drawRoute() {
 }
 
 async function buildRoute() {
+  cancelRouteBuild();
   const generation = ++routeBuildGeneration;
   let parsed;
   let tolerance;
   try {
     parsed = getInputPoints();
-    tolerance = Number(elements.routeTolerance.value);
+    tolerance = readRouteTolerance();
     if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > MAX_ROUTE_TOLERANCE_METERS) {
+      elements.footerLabel.textContent = "Fix pass distance";
+      setToleranceNote(`Enter a pass distance from 0 to ${MAX_ROUTE_TOLERANCE_METERS} metres.`, true);
       throw new Error(`Pass distance must be between 0 and ${MAX_ROUTE_TOLERANCE_METERS} metres.`);
     }
   } catch (_) {
-    if (generation === routeBuildGeneration) elements.buildButton.disabled = false;
+    if (generation === routeBuildGeneration) {
+      elements.buildButton.disabled = false;
+      setBuildCancellationVisible(false);
+      hideOptimizationProgress();
+    }
+    return;
+  }
+  if (parsed.points.length > MAX_ROUTE_POINTS) {
+    const approximateMb = Math.round(parsed.points.length * parsed.points.length * 8 / 1024 / 1024);
+    showStatus(`This route has ${parsed.points.length.toLocaleString()} points and needs about ${approximateMb} MB for distance comparisons. Reduce the selection to ${MAX_ROUTE_POINTS.toLocaleString()} points or split it into smaller routes.`, true);
+    elements.buildButton.disabled = false;
+    successfulBuildSignature = "";
+    successfulBuildPointsSignature = "";
+    setExportControls(false);
+    elements.actions.hidden = true;
+    elements.footerLabel.textContent = "Too many points";
+    updateFooter();
+    setBuildCancellationVisible(false);
+    setPngRetryVisible(false);
     return;
   }
   elements.buildButton.disabled = true;
+  routeBuildInFlight = true;
+  successfulBuildSignature = "";
+  setExportControls(false);
+  setDistanceRecoveryVisible(false);
+  setBuildCancellationVisible(true);
+  setPngRetryVisible(false);
+  elements.actions.hidden = true;
+  elements.footerLabel.textContent = "Updating";
+  updateFooter();
+  setToleranceNote("Updating the route… downloads are disabled until the new build succeeds.");
+  notifyRouteLabState("editing");
   showStatus(`Optimizing ${parsed.points.length} points…`);
   showOptimizationProgress(2, "Preparing the points…");
   await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
+  if (generation !== routeBuildGeneration) return;
   let optimizedRoute;
   try {
     optimizedRoute = await optimizeRouteAsync(parsed.points, showOptimizationProgress);
-  } catch (_) {
-    showOptimizationProgress(25, "Continuing route optimization…");
-    optimizedRoute = optimizeRoute(parsed.points);
+  } catch (error) {
+    if (generation !== routeBuildGeneration || activeOptimization?.cancelled) return;
+    hideOptimizationProgress();
+    showStatus(error.message || "Route optimization failed. Try fewer points.", true);
+    elements.footerLabel.textContent = "BUILD FAILED";
+    updateFooter();
+    routeBuildInFlight = false;
+    elements.buildButton.disabled = false;
+    setBuildCancellationVisible(false);
+    setPngRetryVisible(false);
+    setDistanceRecoveryVisible(canRevertTolerance());
+    return;
   }
   if (generation !== routeBuildGeneration) return;
   showOptimizationProgress(98, tolerance > 0 ? "Applying pass distance…" : "Finalizing the route…");
@@ -1198,6 +1523,16 @@ async function buildRoute() {
   showStatus(`Route ready: ${waypointText}, ${(routeDistance(currentRoute) / 1000).toFixed(2)} km.${duplicateText}`);
   finishOptimizationProgress();
   elements.buildButton.disabled = false;
+  routeBuildInFlight = false;
+  successfulBuildTolerance = tolerance;
+  successfulBuildPointsSignature = routePointsSignature(parsed.points);
+  successfulBuildSignature = routeBuildSignature(parsed.points, tolerance);
+  setExportControls(true);
+  setDistanceRecoveryVisible(false);
+  setBuildCancellationVisible(false);
+  setPngRetryVisible(false);
+  setToleranceNote("Pass distance applied. Downloads are ready.");
+  notifyRouteLabState("built");
 }
 
 // Keep detection scoped to mapped gathering venues, not arbitrary buildings or city boundaries.
@@ -1228,13 +1563,11 @@ function placePriority(result) {
 
 function placeBaseName(result) {
   const address = result.address || {};
-  // An object's own name must take precedence over a parent park in its address.
-  if (placePriority(result) < 99) {
-    return result.name || result.namedetails?.name || result.namedetails?.["name:en"]
-      || address[result.type] || "";
-  }
-  return [address.park, address.garden, address.nature_reserve, address.recreation_ground,
-    address.mall, address.shopping_centre, address.square, address.marketplace].find(Boolean) || "";
+  // A reverse result must describe an eligible venue itself. Parent address fields
+  // are useful context, but they can name a nearby park when the point is outside it.
+  if (placePriority(result) >= 99) return "";
+  return result.name || result.namedetails?.name || result.namedetails?.["name:en"]
+    || address[result.type] || "";
 }
 
 function comparePlaceCandidates(a, b) {
@@ -1255,8 +1588,8 @@ function parkNameFromResult(result) {
   const parts = [parkName];
   if (isTokyo) parts.push(/tokyo/i.test(state) ? state : "Tokyo");
   else {
+    if (city) parts.push(city);
     if (state) parts.push(state);
-    else if (city) parts.push(city);
   }
   if (address.country) parts.push(address.country);
   return parts.filter((part, index) => parts.findIndex((value) => value.toLowerCase() === part.toLowerCase()) === index).join(", ");
@@ -1273,12 +1606,13 @@ function localityNameFromResult(result) {
 }
 
 function sampledContainmentPoints(points) {
-  if (points.length <= 3) return points;
+  if (points.length <= 6) return points;
   const center = points.reduce((sum, point) => ({ lat: sum.lat + point.lat, lon: sum.lon + point.lon }), { lat: 0, lon: 0 });
   center.lat /= points.length;
   center.lon /= points.length;
   const nearest = points.reduce((best, point) => haversineMeters(point, center) < haversineMeters(best, center) ? point : best);
-  return [nearest, points[Math.floor(points.length / 3)], points[Math.floor(points.length * 2 / 3)]]
+  return [points[0], nearest, points[Math.floor(points.length / 4)], points[Math.floor(points.length / 2)],
+    points[Math.floor(points.length * 3 / 4)], points[points.length - 1]]
     .filter((point, index, values) => values.findIndex((item) => item.lat === point.lat && item.lon === point.lon) === index);
 }
 
@@ -1291,9 +1625,10 @@ function overpassParkQuery(points) {
   return `[out:json][timeout:25];\n${assignments}\n(\n${selectors}\n);\nout tags center;`;
 }
 
-async function overpassContainingParkIds(points) {
+async function overpassContainingParkIds(points, requestId = lookupRequestId) {
   const query = overpassParkQuery(points);
   for (const endpoint of OVERPASS_ENDPOINTS) {
+    if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
     const controller = new AbortController();
     const timeout = setTimeout(() => controller.abort(), 28000);
     try {
@@ -1320,26 +1655,40 @@ async function overpassContainingParkIds(points) {
   return null;
 }
 
+async function fetchJsonWithTimeout(resource, options = {}, timeoutMs = 15000) {
+  const controller = new AbortController();
+  const timeout = setTimeout(() => controller.abort(), timeoutMs);
+  try {
+    const response = await fetch(resource, { ...options, signal: controller.signal });
+    let data = null;
+    try { data = await response.json(); } catch (_) { data = null; }
+    return { response, data };
+  } finally {
+    clearTimeout(timeout);
+  }
+}
+
 async function containingOsmParkResult(point, routePoints = [point]) {
   const cacheKey = `${point.lat},${point.lon}|` + routePoints
     .map((sample) => `${sample.lat},${sample.lon}`).join(";");
   if (containingParkCache.has(cacheKey)) return containingParkCache.get(cacheKey);
-  const osmIds = await overpassContainingParkIds(routePoints);
-  if (osmIds === null) return null;
+  const requestId = lookupRequestId;
+  const osmIds = await overpassContainingParkIds(routePoints, requestId);
+  if (requestId !== lookupRequestId || osmIds === null) return null;
   if (!osmIds.length) {
     containingParkCache.set(cacheKey, null);
     return null;
   }
   await new Promise((resolve) => setTimeout(resolve, 1050));
+  if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
   const url = new URL("https://nominatim.openstreetmap.org/lookup");
   url.search = new URLSearchParams({
     format: "jsonv2", osm_ids: osmIds.join(","), addressdetails: "1", namedetails: "1", extratags: "1",
     polygon_geojson: "1", polygon_threshold: "0", "accept-language": "en",
   });
   try {
-    const response = await fetch(url);
-    if (!response.ok) return null;
-    const results = await response.json();
+    const { response, data: results } = await fetchJsonWithTimeout(url);
+    if (!response.ok || !Array.isArray(results)) return null;
     const candidates = results.map((result) => {
       const boundary = geoJsonToBoundaryPolygons(result.geojson);
       const coveredPoints = boundary.length
@@ -1348,13 +1697,15 @@ async function containingOsmParkResult(point, routePoints = [point]) {
         priority: placePriority(result), name: parkNameFromResult(result), boundary,
         contains: boundary.length ? pointInsideBoundary(point, boundary) : false,
         coverage: routePoints.length ? coveredPoints / routePoints.length : 0,
+        coverageCount: coveredPoints, coverageTotal: routePoints.length,
         importance: Number(result.importance) || 0,
         osmType: result.osm_type || "", osmId: result.osm_id || "",
       };
     }).filter((candidate) => candidate.priority < 99 && candidate.name && candidate.boundary.length
-      && (candidate.contains || candidate.coverage >= 0.5));
+      && candidate.coverageCount > 0);
     candidates.sort(comparePlaceCandidates);
-    const selected = candidates[0] || null;
+    const choices = candidates.slice(0, 5).map((candidate) => ({ ...candidate }));
+    const selected = choices[0] ? { ...choices[0], choices } : null;
     containingParkCache.set(cacheKey, selected);
     return selected;
   } catch (_) {
@@ -1363,13 +1714,16 @@ async function containingOsmParkResult(point, routePoints = [point]) {
 }
 
 async function ensureOsmParkBoundary(points = currentRoute) {
+  if (!nameLookupEnabled()) return false;
   if (osmBoundaryPolygons.length) return true;
   if (!points.length) return false;
   const center = points.reduce((sum, point) => ({ lat: sum.lat + point.lat, lon: sum.lon + point.lon }), { lat: 0, lon: 0 });
   center.lat /= points.length;
   center.lon /= points.length;
   const nearest = points.reduce((best, point) => haversineMeters(point, center) < haversineMeters(best, center) ? point : best);
+  const requestId = lookupRequestId;
   const candidate = await containingOsmParkResult(nearest, points);
+  if (requestId !== lookupRequestId || !nameLookupEnabled() || osmBoundaryPolygons.length) return false;
   if (!candidate?.boundary?.length) {
     clearOsmBoundary();
     return false;
@@ -1377,12 +1731,28 @@ async function ensureOsmParkBoundary(points = currentRoute) {
   setOsmBoundary(candidate.boundary, {
     name: candidate.name, osmType: candidate.osmType, osmId: candidate.osmId,
   });
-  elements.parkName.value = candidate.name;
-  updateFooter();
+  setSuggestedPlace(candidate.name, candidate);
   return true;
 }
 
+// Map and candidate edits replace the text programmatically. Invalidate the previous
+// coverage immediately, then calculate the next suggestion after editing finishes.
+function refreshRouteSuggestion() {
+  clearTimeout(lookupTimer);
+  lookupRequestId += 1;
+  lastLookupSignature = "";
+  elements.lookupButton.disabled = false;
+  elements.lookupButton.textContent = "↻";
+  clearSuggestedPlace();
+  if (!nameLookupEnabled() || osmBoundaryEdited || osmBoundaryEditMode || !elements.coordinates.value.trim()) return;
+  elements.lookupNote.textContent = "Checking the updated route…";
+  lookupTimer = setTimeout(() => {
+    if (!mapAddMode) void lookupParkName(false);
+  }, 650);
+}
+
 async function lookupParkName(force = false, suppliedPoints = null) {
+  if (!nameLookupEnabled()) return;
   let points;
   if (suppliedPoints) points = suppliedPoints;
   else {
@@ -1394,6 +1764,10 @@ async function lookupParkName(force = false, suppliedPoints = null) {
   }
   const signature = points.map((point) => `${point.lat},${point.lon}`).join("|");
   if (!force && signature === lastLookupSignature) return;
+  if (points.length > MAX_ROUTE_POINTS) {
+    elements.lookupNote.textContent = "Reduce the point count before looking up a venue.";
+    return;
+  }
   lastLookupSignature = signature;
   const requestId = ++lookupRequestId;
   const center = points.reduce((sum, point) => ({ lat: sum.lat + point.lat, lon: sum.lon + point.lon }), { lat: 0, lon: 0 });
@@ -1404,7 +1778,7 @@ async function lookupParkName(force = false, suppliedPoints = null) {
   elements.lookupButton.disabled = true;
   elements.lookupButton.textContent = "…";
   elements.lookupNote.classList.remove("error");
-  elements.lookupNote.textContent = "Checking OpenStreetMap near the middle of the route…";
+  elements.lookupNote.textContent = "Checking mapped places along the route…";
   try {
     const url = new URL("https://nominatim.openstreetmap.org/reverse");
     url.search = new URLSearchParams({
@@ -1416,31 +1790,32 @@ async function lookupParkName(force = false, suppliedPoints = null) {
       namedetails: "1",
       "accept-language": "en",
     });
-    const response = await fetch(url);
-    if (!response.ok) throw new Error(`Lookup failed (${response.status}).`);
-    const result = await response.json();
+    // A reverse-address miss should not suppress a valid polygon match.
+    const reverse = await fetchJsonWithTimeout(url).catch(() => null);
+    const result = reverse?.response.ok && reverse.data && typeof reverse.data === "object" ? reverse.data : {};
     if (requestId !== lookupRequestId) return;
     const nearbyPark = await containingOsmParkResult(nearest, points);
     if (requestId !== lookupRequestId) return;
     let suggestedName = nearbyPark?.name || "";
-    if (!suggestedName) suggestedName = parkNameFromResult(result);
+    if (!suggestedName && placePriority(result) < 99) suggestedName = parkNameFromResult(result);
     if (!suggestedName) suggestedName = localityNameFromResult(result);
-    if (!suggestedName) throw new Error("No named place was found near these coordinates.");
-    if (nearbyPark?.boundary?.length) {
+    if (!suggestedName) throw new Error(reverse?.response.ok
+      ? "No named place was found near these coordinates." : "Place lookup is unavailable. Retry with ↻.");
+    if (nearbyPark?.boundary?.length && !osmBoundaryEdited && !osmBoundaryEditMode) {
       setOsmBoundary(nearbyPark.boundary, {
         name: nearbyPark.name, osmType: nearbyPark.osmType, osmId: nearbyPark.osmId,
       });
-    } else {
+    } else if (!osmBoundaryEdited && !osmBoundaryEditMode) {
       clearOsmBoundary();
     }
-    elements.parkName.value = suggestedName;
-    updateFooter();
+    setSuggestedPlace(suggestedName, nearbyPark || {});
     elements.lookupNote.textContent = nearbyPark
-      ? `Containing OSM place: ${suggestedName}. Edit it if needed.`
-      : `Suggested name: ${suggestedName}. Edit it if needed.`;
-    elements.lookupNote.classList.toggle("error", !nearbyPark);
+      ? "The suggestion leaves your route name unchanged until you accept it."
+      : "Approximate name from the nearest address. No venue outline confirmed.";
+    elements.lookupNote.classList.remove("error");
   } catch (error) {
     if (requestId === lookupRequestId) {
+      lastLookupSignature = "";
       elements.lookupNote.textContent = `${error.message} You can enter the place name manually.`;
       elements.lookupNote.classList.add("error");
     }
@@ -1460,30 +1835,41 @@ async function importCoordinateFile(file) {
   elements.importNote.classList.remove("error");
   elements.importNote.textContent = `Reading ${file.name}…`;
   try {
-    const imported = parseImportedFile(await readFileText(file));
+    const importId = lookupRequestId;
+    const text = await readFileText(file);
+    if (importId !== lookupRequestId) return;
+    const imported = parseImportedFile(text);
     const importedPoints = imported.points.map((point) => ({
       lat: Number(formatNumber(point.lat)),
       lon: Number(formatNumber(point.lon)),
     }));
     const filenameName = parkNameFromFilename(file.name);
     const importedName = imported.metadataName || filenameName;
+    window.routeLabUI?.remember?.();
     elements.coordinates.value = importedPoints.map((point) => `${formatNumber(point.lat)},${formatNumber(point.lon)}`).join("\n");
     elements.parkName.value = importedName;
+    titleSource = importedName ? "imported" : "empty";
+    clearSuggestedPlace();
     lastLookupSignature = "";
     invalidateRoute();
-    drawInputPoints(importedPoints);
+    if (importedPoints.length <= MAX_ROUTE_POINTS) drawInputPoints(importedPoints);
     updateFooter();
     const duplicateText = imported.duplicates ? ` ${imported.duplicates} duplicate(s) removed.` : "";
     const ignoredTrackText = imported.ignoredTrackpoints ? ` ${imported.ignoredTrackpoints} trackpoint(s) ignored.` : "";
     elements.importNote.textContent = `${imported.kind} imported: ${importedPoints.length} coordinates.${duplicateText}${ignoredTrackText}`;
-    showStatus(`${file.name} is ready. Build the route.`);
+    if (importedPoints.length > MAX_ROUTE_POINTS) {
+      showStatus(`Imported ${importedPoints.length.toLocaleString()} points. Reduce the list to ${MAX_ROUTE_POINTS.toLocaleString()} before building.`, true);
+    } else showStatus(`${file.name} is ready. Build the route.`);
+    window.routeLabUI?.imported?.({ points: importedPoints, name: importedName, kind: imported.kind });
     if (importedName) {
       elements.lookupNote.classList.remove("error");
       elements.lookupNote.textContent = imported.metadataName
         ? `Name imported from GPX metadata: ${importedName}.`
         : `Name inferred from the file: ${importedName}.`;
     } else {
-      elements.lookupNote.textContent = "Finding a name near the imported coordinates…";
+      elements.lookupNote.textContent = nameLookupEnabled()
+        ? "Finding a name near the imported coordinates…"
+        : "Name lookup is off. The imported route remains unnamed until you enter a title.";
     }
     lookupParkName(false, importedPoints);
   } catch (error) {
@@ -1623,14 +2009,20 @@ async function setPngDpi(blob, dpi) {
 }
 
 function downloadGpx() {
-  if (!currentRoute.length) return;
+  if (!routeIsExportable()) {
+    showStatus("Build the latest route before downloading GPX.", true);
+    return;
+  }
   const name = elements.parkName.value.trim() || "Unnamed route";
   downloadBlob(new Blob([createGpx(name, currentRoute)], { type: "application/gpx+xml" }), safeFilename(name, "gpx"));
   showStatus("GPX downloaded.");
 }
 
 function downloadTxt() {
-  if (!currentRoute.length) return;
+  if (!routeIsExportable()) {
+    showStatus("Build the latest route before downloading TXT.", true);
+    return;
+  }
   const name = elements.parkName.value.trim() || "Unnamed route";
   downloadBlob(new Blob([createGpx(name, currentRoute)], { type: "text/plain;charset=utf-8" }), safeFilename(name, "txt"));
   showStatus("GPX content downloaded as TXT.");
@@ -1679,6 +2071,19 @@ function loadImage(url) {
   });
 }
 
+function loadImageWithRetry(url, attempts = 2) {
+  const timed = new Promise((resolve, reject) => {
+    const timer = setTimeout(() => reject(new Error("request timed out")), 12000);
+    loadImage(url).then((image) => { clearTimeout(timer); resolve(image); }, (error) => {
+      clearTimeout(timer); reject(error);
+    });
+  });
+  return timed.catch((error) => {
+    if (attempts <= 1) throw new Error(`Map tile failed to load. Check the connection and retry the PNG export. (${error.message || "network error"})`);
+    return new Promise((resolve) => setTimeout(resolve, 350)).then(() => loadImageWithRetry(url, attempts - 1));
+  });
+}
+
 async function drawTiles(context, view, width, reportProgress = null) {
   const left = view.centerX - width / 2;
   const top = view.centerY - view.mapHeight / 2;
@@ -1697,7 +2102,7 @@ async function drawTiles(context, view, width, reportProgress = null) {
       if (tileY < 0 || tileY >= tileCount) continue;
       const wrappedX = ((tileX % tileCount) + tileCount) % tileCount;
       const url = TILE_URL.replace("{z}", tileZoom).replace("{x}", wrappedX).replace("{y}", tileY);
-      jobs.push(loadImage(url).then((image) => {
+      jobs.push(loadImageWithRetry(url).then((image) => {
         context.drawImage(image, tileX * tileSize - left, tileY * tileSize - top, tileSize, tileSize);
         completed += 1;
         if (reportProgress) reportProgress(completed / jobs.length);
@@ -1918,7 +2323,14 @@ function drawMapFooter(context, {
 }
 
 async function downloadMapImage() {
-  if (!currentRoute.length) return;
+  if (!routeIsExportable()) {
+    setPngRetryVisible(false);
+    showStatus("Build the latest route before downloading a PNG.", true);
+    return;
+  }
+  const exportSignature = successfulBuildSignature;
+  const name = elements.parkName.value.trim() || "Unnamed route";
+  setPngRetryVisible(false);
   const includeBoundary = elements.pngShowBoundary.checked;
   const includePins = elements.pngShowPins.checked;
   elements.imageButton.disabled = true;
@@ -1935,7 +2347,6 @@ async function downloadMapImage() {
       // Routes without a mapped gathering place intentionally export without a boundary.
     }
   }
-  const name = elements.parkName.value.trim() || "Unnamed route";
   const width = 1200;
   const height = 850;
   const canvas = document.createElement("canvas");
@@ -1952,6 +2363,9 @@ async function downloadMapImage() {
     context.fillRect(0, 0, width, view.mapHeight);
     showOptimizationProgress(25, "Loading map tiles…");
     await drawTiles(context, view, width, (ratio) => showOptimizationProgress(25 + ratio * 35, "Loading map tiles…"));
+    if (!routeIsExportable() || successfulBuildSignature !== exportSignature) {
+      throw new Error("The route changed while the PNG was rendering. Build the latest route and try again.");
+    }
     const left = view.centerX - width / 2;
     const top = view.centerY - view.mapHeight / 2;
     const canvasPoints = currentRoute.map((point) => {
@@ -1987,7 +2401,7 @@ async function downloadMapImage() {
     }
 
     showOptimizationProgress(91, "Adding map details…");
-    const passDistanceMeters = Number(elements.routeTolerance.value);
+    const passDistanceMeters = readRouteTolerance();
     drawMapFooter(context, {
       name,
       pointCount: targetPoints.length,
@@ -2001,14 +2415,20 @@ async function downloadMapImage() {
     const blob = await new Promise((resolve) => canvas.toBlob(resolve, "image/png"));
     if (!blob) throw new Error("The browser could not create the PNG.");
     const highResolutionBlob = await setPngDpi(blob, PNG_DPI);
+    if (!routeIsExportable() || successfulBuildSignature !== exportSignature
+      || (elements.parkName.value.trim() || "Unnamed route") !== name) {
+      throw new Error("The route or title changed while the PNG was rendering. Build the latest route and try again.");
+    }
     downloadBlob(highResolutionBlob, safeFilename(name, "png"));
     showStatus(`${PNG_DPI} DPI map PNG downloaded.`);
+    setPngRetryVisible(false);
     finishOptimizationProgress("PNG downloaded");
   } catch (error) {
     showStatus(`${error.message} Try again, or check the internet connection.`, true);
+    setPngRetryVisible(routeIsExportable());
     elements.optimizationProgress.hidden = true;
   } finally {
-    elements.imageButton.disabled = false;
+    setExportControls(routeIsExportable());
     elements.pngShowBoundary.disabled = false;
     elements.pngShowPins.disabled = false;
     elements.imageButton.textContent = "Download map PNG";
@@ -2017,16 +2437,38 @@ async function downloadMapImage() {
 
 elements.buildButton.addEventListener("click", buildRoute);
 elements.routeTolerance.addEventListener("input", () => {
+  hideOptimizationProgress();
   clearTimeout(toleranceTimer);
-  const tolerance = Number(elements.routeTolerance.value);
+  setPngRetryVisible(false);
+  const wasBuilding = routeBuildInFlight;
+  if (wasBuilding) cancelRouteBuild();
+  const tolerance = readRouteTolerance();
   if (!Number.isFinite(tolerance) || tolerance < 0 || tolerance > MAX_ROUTE_TOLERANCE_METERS) {
+    successfulBuildSignature = "";
+    setExportControls(false);
+    elements.footerLabel.textContent = "Fix pass distance";
+    setToleranceNote(`Enter a pass distance from 0 to ${MAX_ROUTE_TOLERANCE_METERS} metres.`, true);
+    updateFooter();
+    setDistanceRecoveryVisible(canRevertTolerance());
     showStatus(`Pass distance must be between 0 and ${MAX_ROUTE_TOLERANCE_METERS} metres.`, true);
     return;
   }
-  if (!currentRoute.length || elements.actions.hidden) return;
+  if (!currentRoute.length || (!wasBuilding && elements.actions.hidden)) {
+    setToleranceNote(`0 m visits every point. Larger values allow nearby passes.`);
+    setDistanceRecoveryVisible(false);
+    return;
+  }
+  successfulBuildSignature = "";
+  setExportControls(false);
+  elements.footerLabel.textContent = "Updating";
+  setToleranceNote("Updating the route… downloads are disabled until the new build succeeds.");
+  updateFooter();
+  setDistanceRecoveryVisible(canRevertTolerance());
   showStatus(`Pass distance changed to ${tolerance} m. Re-optimizing…`);
   toleranceTimer = setTimeout(() => { void buildRoute(); }, 450);
 });
+elements.cancelBuildButton?.addEventListener("click", cancelRouteBuild);
+elements.revertDistanceButton?.addEventListener("click", revertRouteTolerance);
 elements.editOsmBoundary.addEventListener("click", () => {
   if (osmBoundaryEditMode) finishOsmBoundaryEditing();
   else startOsmBoundaryEditing();
@@ -2035,13 +2477,20 @@ elements.resetOsmBoundary.addEventListener("click", resetOsmBoundary);
 elements.mapAddButton.addEventListener("click", () => {
   if (mapAddMode) {
     setMapAddMode(false);
+    if (elements.actions.hidden) refreshRouteSuggestion();
     buildRoute();
   } else {
     setMapAddMode(true);
   }
 });
 map.on("click", addPointFromMap);
-elements.lookupButton.addEventListener("click", () => lookupParkName(true));
+elements.lookupButton.addEventListener("click", () => {
+  if (!nameLookupEnabled()) {
+    elements.lookupNote.textContent = "Name lookup is off. Turn on automatic lookup to query mapped places.";
+    return;
+  }
+  lookupParkName(true);
+});
 elements.importButton.addEventListener("click", () => elements.fileInput.click());
 elements.fileInput.addEventListener("change", () => {
   const [file] = elements.fileInput.files;
@@ -2050,28 +2499,60 @@ elements.fileInput.addEventListener("change", () => {
 elements.gpxButton.addEventListener("click", downloadGpx);
 elements.txtButton.addEventListener("click", downloadTxt);
 elements.imageButton.addEventListener("click", downloadMapImage);
-elements.parkName.addEventListener("input", updateFooter);
+elements.parkName.addEventListener("input", () => {
+  lookupRequestId += 1;
+  elements.lookupButton.disabled = false;
+  elements.lookupButton.textContent = "↻";
+  elements.lookupNote.textContent = "Your title will be kept when coordinates change.";
+  titleSource = elements.parkName.value.trim() ? "manual" : "empty";
+  clearSuggestedPlace();
+  updateFooter();
+});
+elements.useSuggestion?.addEventListener("click", useSuggestedPlace);
+elements.nameChoices?.addEventListener("change", () => chooseSuggestedPlace(elements.nameChoices.value));
+elements.autoLookup?.addEventListener("change", () => {
+  if (!elements.autoLookup.checked) {
+    lastLookupSignature = "";
+    clearSuggestedPlace();
+    lookupRequestId += 1;
+    elements.lookupButton.disabled = false;
+    elements.lookupButton.textContent = "↻";
+    elements.lookupNote.textContent = "Automatic name lookup is off. Turn it on to query mapped places.";
+  } else if (elements.coordinates.value.trim()) {
+    lookupParkName(false);
+  }
+});
 elements.coordinates.addEventListener("input", () => {
   invalidateRoute("Coordinates changed. Build the route again.");
-  elements.parkName.value = "";
+  lookupRequestId += 1;
+  elements.lookupButton.disabled = false;
+  elements.lookupButton.textContent = "↻";
+  clearSuggestedPlace();
   updateFooter();
   lastLookupSignature = "";
   elements.importNote.classList.remove("error");
   elements.importNote.innerHTML = "Paste <code>lat,lon</code> lines or import a GPX/TXT file.";
   elements.lookupNote.classList.remove("error");
-  elements.lookupNote.textContent = "Waiting for a valid coordinate list…";
+  elements.lookupNote.textContent = nameLookupEnabled() ? "Waiting for a valid coordinate list…" : "Automatic name lookup is off.";
   clearTimeout(lookupTimer);
   lookupTimer = setTimeout(() => {
     try {
       const { points } = parseCoordinates(elements.coordinates.value);
-      drawInputPoints(points);
-      lookupParkName(false, points);
+      // A build or a point lookup may have finished during the input debounce.
+      if (!currentRoute.length && !routeBuildInFlight && points.length <= MAX_ROUTE_POINTS) drawInputPoints(points);
+      if (nameLookupEnabled()) lookupParkName(false, points);
     } catch (_) {}
   }, 650);
 });
 elements.clearButton.addEventListener("click", () => {
+  clearTimeout(lookupTimer);
+  lookupRequestId += 1;
+  elements.lookupButton.disabled = false;
+  elements.lookupButton.textContent = "↻";
   elements.coordinates.value = "";
   elements.parkName.value = "";
+  titleSource = "empty";
+  clearSuggestedPlace();
   lastLookupSignature = "";
   invalidateRoute("Coordinates cleared. Add new points to continue.");
   elements.importNote.innerHTML = "Paste <code>lat,lon</code> lines or import a GPX/TXT file.";
@@ -2083,5 +2564,5 @@ elements.clearButton.addEventListener("click", () => {
 window.GpxRouteCreator = {
   parseCoordinates, parseImportedFile, haversineMeters, pointToSegmentMeters, routeDistance,
   routeCoversTargets, simplifyRouteForTolerance, optimizeRoute,
-  parkNameFromResult, safeFilename, createGpx, exportView, fitCanvasText, drawMapFooter, gpxWaypointCount,
+  parkNameFromResult, setExplicitTitle, safeFilename, createGpx, exportView, fitCanvasText, drawMapFooter, gpxWaypointCount,
 };
