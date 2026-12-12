@@ -85,6 +85,7 @@ h2 { font-size: clamp(24px,2.6vw,36px); }
 .unit input { padding-right: 50px; }
 .unit span { position: absolute; top: 50%; right: 15px; transform: translateY(-50%); color: var(--muted); pointer-events: none; }
 #dock { background: #fffdf8; border-top: var(--line); padding: 12px 26px; overflow-y: auto; max-height: 49%; }
+#gpx-button { display: flex; align-items: center; justify-content: center; gap: 8px; }
 #actions .halves { margin: 12px 0; }
 #actions small { text-align: right; }
 #ready-name { margin: 7px 0; }

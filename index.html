@@ -108,7 +108,12 @@
       <div id="dock">
         <div id="actions" hidden>
           <div class="between"><b>Export route</b><small id="export-count"></small></div>
-          <button id="gpx-button" class="primary" type="button">↓ Download GPX</button>
+          <button id="gpx-button" class="primary" type="button">
+            <svg aria-hidden="true" width="20" height="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M12 3v12m-5-5 5 5 5-5M3 14v6h18v-6"/>
+            </svg>
+            Download GPX
+          </button>
           <div class="halves">
             <button id="txt-button" title="Same GPX XML saved with a .txt extension" type="button">GPX as TXT</button>
             <button id="png-open" type="button">Map PNG</button>
