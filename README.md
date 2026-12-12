@@ -1,66 +1,40 @@
 # GPX Route Creator V2
 
-A small browser-based GPX route tool. It:
+[Open the route editor](https://chiefmza.github.io/gpx/) to turn a coordinate list or an existing GPX file into a loop. You can also open `index.html` in a browser.
 
-- accepts one `latitude,longitude` point per line and previews valid lists of up to 2,000 unique points as map pins;
-- imports `.gpx` and `.txt` files (including GPX XML saved with a `.txt` extension);
-- reads GPX waypoints, route points, track points, and the GPX metadata name;
-- removes duplicates and uses an exact/heuristic closed-loop route optimizer;
-- identifies an enclosing OSM gathering-place polygon geometrically and suggests its editable name;
-- previews the route on an OpenStreetMap map;
-- lets you enter **Add/Edit Points** mode after a build, place extra markers directly on
-  the map, remove markers, and automatically rebuild when you finish;
-- draws the exact enclosing OSM place boundary when one exists and lets you edit its vertices;
-- writes every imported and exported latitude/longitude value with six decimal places;
-- downloads a closed-loop GPX file, the same GPX content as TXT, and a tightly framed 1250 × 885 PNG map with the
-  existing pins/footer, the validated boundary, and repeated double-chevron direction markers;
+## Build a route
 
-Supported places include parks, gardens, recreation grounds, nature reserves, malls,
-shopping centres, plazas/squares, pedestrian areas, markets, cultural/event venues,
-tourist attractions, places of worship, sports grounds, playgrounds, and beaches.
-Route coverage and containment come first; equally matching places prefer parks, then
-gardens, then other green spaces, then other venues. Place types are proxies for
-gathering spots, not live crowd estimates or guarantees of public access.
+1. Paste one latitude and longitude pair per line, or choose **Import file** to open a GPX or TXT file. **Try sample route** opens an example.
+2. Select any error message to jump to the row that needs fixing. Duplicate coordinates count once. A route can contain up to 2,000 unique points.
+3. Set **Pass distance** to 0 m to visit every point. A value up to 80 m lets the route pass near points and can shorten the loop.
+4. Choose **Build optimized route**. Check the route on the map before exporting. Straight lines can cross obstacles or private land.
 
-## Choosing a route name
+Example coordinates
 
-Route Lab uses up to six route positions to find candidate OpenStreetMap venues.
-It checks every unique source point against each returned polygon, including holes,
-then shows up to five matches with the best coverage first. The count describes
-source points, independent of pass distance. The list depends on available OSM data.
-Choose a match to preview its boundary. **Use suggested name** changes the route
-title. Imported, typed and accepted names survive coordinate edits. An approximate
-address or locality can be suggested when no venue boundary is confirmed.
+```text
+40.754080,-73.983280
+40.753720,-73.983000
+40.753400,-73.982790
+```
 
-## Editing and exporting
+For GPX files with several kinds of points, the editor uses waypoints first, then route points, then track points. It also reads the route name from GPX metadata.
 
-- Select a validation message to jump to its row. Correct invalid entries before
-  building. Duplicate coordinates count once.
-- **Undo** restores the previous coordinates and name after clearing, replacing
-  a list or editing map points. **Edit route** returns to the full draft.
-- The editor accepts up to 2,000 unique points per build. Larger selections need
-  to be split. **Cancel build** stops a running optimization.
-- Changing pass distance suspends downloads until the new route is ready.
-  Revert restores the previous successful distance when the points still match.
-- GPX and **GPX as TXT** use the same XML. Multi-point loops repeat the start
-  in the file. The displayed visits exclude that final copy.
-- **Map PNG** previews the selected layers. A missing tile can be retried
-  separately from GPX and TXT. Straight lines do not establish walkable paths.
+## Name and edit the route
 
-Route optimization runs in the browser. Turn off **Look up names automatically**
-before entering coordinates to skip Nominatim and Overpass, including boundary
-lookup during PNG export. OpenStreetMap tiles still load for the visible area.
+OpenStreetMap suggestions are ranked by how many of your coordinates fall inside each venue. Choose a suggestion to preview its outline. **Use suggested name** applies it to your route. You can keep your own title or the imported name. If no venue matches, the editor may suggest a nearby locality.
 
-The shared workspace checks live outside this standalone site. Run `node --test place-detection.test.js route-editor.test.cjs` from the parent folder.
+- **Edit points** lets you click the map to add a point. To delete one, click its marker and choose **Remove point**. **Finish editing** rebuilds the route.
+- **Edit route** opens the coordinate list. **Undo** restores the previous list and title after clearing or replacing them.
+- **Edit OSM boundary** lets you adjust a mapped outline by dragging its handles. **Reset OSM boundary** restores the original.
 
-After coordinates are imported, pasted, or edited, click **Build optimized route**.
-The GPX/PNG download buttons only appear for the currently built route and disappear
-again as soon as its coordinates change.
+## Export
 
-## Add or edit points from the map
+- **Download GPX** saves the route with six decimal places per coordinate. A loop repeats the start at the end of the file. The visit count excludes that return.
+- **GPX as TXT** saves the same GPX content with a `.txt` extension.
+- **Map PNG** lets you preview the pins and boundary before saving a 1250 × 885 image. If a map tile fails to load, use **Retry PNG**. GPX and TXT remain available.
 
-1. Build the initial route.
-2. Click **Add/Edit Points** above the map.
-3. Click the map for every extra coordinate you want to add.
-4. To remove a point, click its marker and choose **Remove point**.
-5. Click **Finish editing**. The route automatically rebuilds with the updated points.
+Changing the coordinates or pass distance pauses downloads until the route is rebuilt. **Revert distance** restores the last successful setting if the coordinates are unchanged.
+
+## Privacy
+
+Route optimization runs in your browser. To skip sending coordinates to Nominatim and Overpass for place names and boundaries, turn off **Look up names automatically** before adding points. OpenStreetMap tiles still load for the visible area.

@@ -1,4 +1,3 @@
-// Public editor presentation. The shared editor owns validation and route state.
 (() => {
   "use strict";
   const byId = (id) => document.getElementById(id);

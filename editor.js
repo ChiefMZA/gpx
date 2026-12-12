@@ -1,4 +1,3 @@
-// UI shared by the two independently hosted editors. app.js owns route data.
 (() => {
   "use strict";
   const byId = (id) => document.getElementById(id);
@@ -57,7 +56,6 @@
     const first = issues.find(issue => issue.kind === "error");
     byId("first-issue").onclick = first ? () => focusLine(first.line) : null;
     const kinds = new Map(issues.map((item) => [item.line, item.kind]));
-    // Only numbers and internal diagnostic kinds are inserted into the gutter.
     numbers.innerHTML = raw.split("\n").map((_, index) => {
       const kind = kinds.get(index + 1);
       return kind ? `<span class="${kind}">${index + 1}</span>` : String(index + 1);
@@ -150,7 +148,6 @@
       if (show) layer.addTo(map);
       else layer.remove();
     };
-    // Point searches can temporarily cover the map while the route draft stays intact.
     const draftVisible = !window.routeLabUI?.hideDraft?.();
     if (inputPreviewPoints.length) visible(inputMarkerLayer, draftVisible);
     if (currentRoute.length) {

@@ -1535,7 +1535,6 @@ async function buildRoute() {
   notifyRouteLabState("built");
 }
 
-// Keep detection scoped to mapped gathering venues, not arbitrary buildings or city boundaries.
 const PLACE_TAG_GROUPS = [
   { key: "leisure", values: ["park"], priority: 0 },
   { key: "leisure", values: ["garden"], priority: 1 },
@@ -1563,15 +1562,13 @@ function placePriority(result) {
 
 function placeBaseName(result) {
   const address = result.address || {};
-  // A reverse result must describe an eligible venue itself. Parent address fields
-  // are useful context, but they can name a nearby park when the point is outside it.
+  // A parent address can name a park outside the route.
   if (placePriority(result) >= 99) return "";
   return result.name || result.namedetails?.name || result.namedetails?.["name:en"]
     || address[result.type] || "";
 }
 
 function comparePlaceCandidates(a, b) {
-  // Geometry wins first. Prefer parks only among equally well-covered places.
   return b.coverage - a.coverage || Number(b.contains) - Number(a.contains)
     || a.priority - b.priority || b.importance - a.importance
     || (a.distance || 0) - (b.distance || 0);
@@ -1735,8 +1732,7 @@ async function ensureOsmParkBoundary(points = currentRoute) {
   return true;
 }
 
-// Map and candidate edits replace the text programmatically. Invalidate the previous
-// coverage immediately, then calculate the next suggestion after editing finishes.
+// Programmatic map edits bypass the coordinate input event.
 function refreshRouteSuggestion() {
   clearTimeout(lookupTimer);
   lookupRequestId += 1;
@@ -2344,7 +2340,7 @@ async function downloadMapImage() {
       showOptimizationProgress(8, "Checking the map area…");
       await ensureOsmParkBoundary(routeTargets.length ? routeTargets : currentRoute);
     } catch (_) {
-      // Routes without a mapped gathering place intentionally export without a boundary.
+      // A missing boundary should not block PNG export.
     }
   }
   const width = 1200;
