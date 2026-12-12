@@ -2250,71 +2250,158 @@ function fitCanvasText(context, text, maxWidth, maxSize = 25) {
   return size;
 }
 
+function drawFooterTitle(context, name, x, top, maxWidth) {
+  let lines = [name];
+  context.font = "700 23px system-ui, sans-serif";
+  if (context.measureText(name).width > maxWidth) {
+    const middle = Math.floor(name.length / 2);
+    let split = -1;
+    for (const match of name.matchAll(/\s+/gu)) {
+      if (Math.abs(match.index - middle) < Math.abs(split - middle)) split = match.index;
+    }
+    // Prefer whole words, then graphemes for names without a break near the middle.
+    if (Math.abs(split - middle) > name.length / 4) {
+      if (typeof Intl.Segmenter === "function") {
+        split = new Intl.Segmenter().segment(name).containing(middle).index;
+      } else {
+        const chars = Array.from(name);
+        split = chars.slice(0, Math.floor(chars.length / 2)).join("").length;
+      }
+    }
+    if (split > 0) lines = [name.slice(0, split).trimEnd(), name.slice(split).trimStart()];
+  }
+  const maxSize = lines.length === 1 ? 32 : 21;
+  const size = lines.reduce((limit, line) => fitCanvasText(context, line, maxWidth, limit), maxSize);
+  const baseline = top + 32 + size * 0.34;
+  lines.forEach((line, index) => {
+    const offset = (index - (lines.length - 1) / 2) * size * 1.2;
+    context.fillText(line, x, baseline + offset, maxWidth);
+  });
+  return size;
+}
+
+function drawFooterBrand(context, x, top) {
+  context.save();
+  context.translate(x, top + 14);
+  context.rotate(-0.07);
+  context.fillStyle = "#ff8cc8";
+  context.beginPath();
+  context.roundRect(0, 0, 39, 39, [11, 11, 4, 11]);
+  context.fill();
+  context.translate(7.5, 7.5);
+  context.lineWidth = 2.3;
+  context.strokeStyle = "#20202c";
+  context.stroke(new Path2D("M9 19h8.5a3.5 3.5 0 0 0 0-7h-11a3.5 3.5 0 0 1 0-7H15M6 16a3 3 0 1 0 0 6 3 3 0 1 0 0-6M18 2a3 3 0 1 0 0 6 3 3 0 1 0 0-6"));
+  context.restore();
+  context.fillStyle = "#ffffff";
+  context.font = "700 19px system-ui, sans-serif";
+  context.fillText("Route Lab", x + 53, top + 30);
+  context.font = "500 14px system-ui, sans-serif";
+  context.fillStyle = "#d4d0e8";
+  context.fillText("by chiefmza", x + 53, top + 49);
+}
+
 function drawMapFooter(context, {
   name, pointCount, passDistanceMeters = 0, waypointCount = 0,
   distanceKm, width, height, mapHeight,
 }) {
-  const margin = 36;
-  const usableWidth = width - margin * 2;
-  const credit = "Tool created by chiefmza";
-  const nameMaxWidth = Math.max(1, usableWidth * 0.52);
+  const ink = "#20202c";
+  const margin = 32;
+  const dividerY = mapHeight + 64;
+  const brandX = width - margin - 146;
+  const nameX = margin + 43;
+  const nameMaxWidth = brandX - nameX - 30;
   const stats = [
-    ["SELECTED / SOURCE POINTS", String(pointCount)],
-    ["PASS DISTANCE (M)", String(passDistanceMeters)],
-    ["GPX WAYPOINTS", String(waypointCount)],
-    ["ROUTE LENGTH (KM)", distanceKm.toFixed(2)],
+    { label: "Source points", value: String(pointCount),
+      icon: "M4.5 14a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5ZM12 3a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5ZM19.5 13a2.5 2.5 0 1 0 0 5 2.5 2.5 0 1 0 0-5ZM6 14.4l4.5-6.8m3.1-.1 4.4 6" },
+    { label: "Pass distance", value: String(passDistanceMeters), unit: "m",
+      icon: "M12 2v2m0 16v2M2 12h2m16 0h2M12 3a9 9 0 1 0 0 18 9 9 0 1 0 0-18ZM12 9.5a2.5 2.5 0 1 0 0 5 2.5 2.5 0 0 0 0-5Z" },
+    { label: "GPX waypoints", value: String(waypointCount),
+      icon: "M5 22V4c5-5 9 4 15-1v11c-6 5-10-4-15 1" },
+    { label: "Route length", value: distanceKm.toFixed(2), unit: "km",
+      icon: "M2 16 16 2l6 6-14 14ZM6 12l2 2m1.5-5.5 3 3M13 5l2 2" },
   ];
-
-  context.fillStyle = "#14212b";
-  context.fillRect(0, mapHeight, width, height - mapHeight);
+  context.save();
+  context.lineJoin = "round";
+  context.lineCap = "round";
   context.textAlign = "left";
-  context.fillStyle = "#c9f75d";
-  context.font = "800 13px system-ui, sans-serif";
-  context.fillText("PLACE / ROUTE", margin, mapHeight + 27);
+  context.fillStyle = ink;
+  context.fillRect(0, mapHeight, width, height - mapHeight);
+  context.fillStyle = "#fbf9f1";
+  context.fillRect(0, dividerY, width, height - dividerY);
+
+  context.save();
+  context.translate(brandX - 280, mapHeight);
+  context.strokeStyle = "#3b3852";
+  context.lineWidth = 1.2;
+  const contour = new Path2D("M0 63C42 8 112 85 128 1");
+  for (let i = 0; i < 15; i++) {
+    context.stroke(contour);
+    context.translate(15, 0);
+  }
+  context.restore();
+
+  context.save();
+  context.translate(margin, mapHeight + 14);
+  context.fillStyle = "#cef971";
+  context.fill(new Path2D("M14 34C9 28 0 21 0 14a14 14 0 1 1 28 0c0 7-9 14-14 20ZM14 8a6 6 0 1 0 0 12 6 6 0 1 0 0-12Z"), "evenodd");
+  context.restore();
   context.fillStyle = "#ffffff";
-  const nameFontSize = fitCanvasText(context, name, nameMaxWidth);
-  context.fillText(name, margin, mapHeight + 61, nameMaxWidth);
+  const nameFontSize = drawFooterTitle(context, name, nameX, mapHeight, nameMaxWidth);
+  drawFooterBrand(context, brandX, mapHeight);
 
-  context.textAlign = "right";
-  context.font = '800 14px "Arial Rounded MT Bold", system-ui, sans-serif';
-  const creditWidth = context.measureText(credit).width + 20;
-  context.beginPath();
-  context.roundRect(width - margin - creditWidth, mapHeight + 19, creditWidth, 27, [9, 9, 3, 9]);
-  context.fillStyle = "#c9f75d";
-  context.fill();
-  context.lineWidth = 2;
-  context.strokeStyle = "#20202a";
-  context.stroke();
-  context.fillStyle = "#20202a";
-  context.fillText(credit, width - margin - 10, mapHeight + 38);
-
-  const dividerY = mapHeight + 77;
-  context.beginPath();
-  context.moveTo(margin, dividerY);
-  context.lineTo(width - margin, dividerY);
-  context.lineWidth = 2;
-  context.strokeStyle = "#5b52ff";
-  context.stroke();
-
-  const columnWidth = usableWidth / stats.length;
-  stats.forEach(([heading, value], index) => {
-    const centerX = margin + columnWidth * (index + 0.5);
-    context.textAlign = "center";
-    context.fillStyle = "#c9f75d";
-    context.font = "800 14px system-ui, sans-serif";
-    context.fillText(heading, centerX, mapHeight + 101);
-    context.fillStyle = "#ffffff";
-    context.font = "800 22px system-ui, sans-serif";
-    context.fillText(value, centerX, mapHeight + 127);
+  const columnWidth = (width - 2 * margin) / stats.length;
+  const statValueY = dividerY + 36;
+  const statHeadingY = dividerY + 57;
+  const labelFont = "600 16px system-ui, sans-serif";
+  const unitFont = "650 19px system-ui, sans-serif";
+  stats.forEach(({label, value, unit, icon}, index) => {
+    const left = margin + index * columnWidth;
+    if (index) {
+      context.fillStyle = "#d7d4ce";
+      context.fillRect(left, dividerY + 15, 1.5, 42);
+    }
+    context.font = labelFont;
+    const labelWidth = context.measureText(label).width;
+    context.font = unitFont;
+    const unitWidth = unit ? 6 + context.measureText(unit).width : 0;
+    context.font = "750 31px system-ui, sans-serif";
+    const iconSpace = 49;
+    const valueWidth = Math.min(context.measureText(value).width, columnWidth - iconSpace - unitWidth - 28);
+    const textWidth = Math.max(labelWidth, valueWidth + unitWidth);
+    const x = left + (columnWidth + iconSpace - textWidth) / 2;
+    context.save();
+    context.translate(x - iconSpace, dividerY + 20);
+    context.scale(1.32, 1.32);
+    context.lineWidth = 1.85;
+    context.strokeStyle = "#5946cf";
+    context.stroke(new Path2D(icon));
+    context.restore();
+    context.fillStyle = ink;
+    context.fillText(value, x, statValueY, valueWidth);
+    if (unit) {
+      context.font = unitFont;
+      context.fillText(unit, x + valueWidth + 6, statValueY);
+    }
+    context.fillStyle = "#575469";
+    context.font = labelFont;
+    context.fillText(label, x, statHeadingY);
   });
 
+  const osmCreditY = height - 8;
   context.textAlign = "center";
-  context.fillStyle = "#fffefb";
-  context.font = "12px system-ui, sans-serif";
-  context.fillText("Map © OpenStreetMap contributors", width / 2, height - 8);
+  context.fillStyle = "#626072";
+  context.font = "500 13px system-ui, sans-serif";
+  const attribution = "Map © OpenStreetMap contributors";
+  context.fillText(attribution, width / 2, osmCreditY);
+  const ruleLength = (width - context.measureText(attribution).width) / 2 - margin - 18;
+  context.fillStyle = "#d7d4ce";
+  context.fillRect(margin, osmCreditY - 5, ruleLength, 1);
+  context.fillRect(width - margin - ruleLength, osmCreditY - 5, ruleLength, 1);
+  context.restore();
   return {
-    nameFontSize, nameMaxWidth, stats, dividerY,
-    statHeadingY: mapHeight + 101, statValueY: mapHeight + 127, osmCreditY: height - 8,
+    nameFontSize, nameMaxWidth, stats: stats.map(({label, value}) => [label, value]),
+    dividerY, statHeadingY, statValueY, osmCreditY,
   };
 }
 
