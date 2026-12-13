@@ -21,7 +21,7 @@ For GPX files with several kinds of points, the editor uses waypoints first, the
 
 ## Name and edit the route
 
-OpenStreetMap suggestions are ranked by how many of your coordinates fall inside each venue. Choose a suggestion to preview its outline. **Use suggested name** applies it to your route. You can keep your own title or the imported name. If no venue matches, the editor may suggest a nearby locality.
+An approximate name can appear while the editor checks OpenStreetMap boundaries. If Overpass is unavailable, the editor checks up to ten nearby parks through Nominatim. Only outlines containing at least one route point qualify. Suggestions are ranked by how many coordinates fall inside each venue. Choose a suggestion to preview its outline. **Use suggested name** applies it to your route. You can keep your own title or the imported name.
 
 - **Edit points** lets you click the map to add a point. To delete one, click its marker and choose **Remove point**. **Finish editing** rebuilds the route.
 - **Edit route** opens the coordinate list. **Undo** restores the previous list and title after clearing or replacing them.

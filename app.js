@@ -18,7 +18,6 @@ const PNG_EXPORT_SCALE = PNG_DPI / 96;
 const DOM_MARKER_LIMIT = 300;
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
-  "https://overpass.kumi.systems/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
 ];
 
@@ -1615,11 +1614,12 @@ function sampledContainmentPoints(points) {
 
 function overpassParkQuery(points) {
   const samples = sampledContainmentPoints(points);
-  const assignments = samples.map((point, index) => `is_in(${point.lat},${point.lon})->.inside${index};`).join("\n");
-  const selectors = samples.flatMap((_, index) => PLACE_TAG_GROUPS.map(({ key, values }) =>
-    `area.inside${index}[name][${key}~"^(${values.join("|")})$"];`
-  )).join("\n");
-  return `[out:json][timeout:25];\n${assignments}\n(\n${selectors}\n);\nout tags center;`;
+  // Union the sample areas once so the venue filters are sent only once per route.
+  const samplesQuery = samples.map(({lat, lon}) => `is_in(${lat},${lon});`).join("\n");
+  const selectors = PLACE_TAG_GROUPS.map(({ key, values }) =>
+    `area.inside[name][${key}~"^(${values.join("|")})$"];`
+  ).join("\n");
+  return `[out:json][timeout:4];\n(\n${samplesQuery}\n)->.inside;\n(\n${selectors}\n);\nout ids;`;
 }
 
 async function overpassContainingParkIds(points, requestId = lookupRequestId) {
@@ -1627,14 +1627,15 @@ async function overpassContainingParkIds(points, requestId = lookupRequestId) {
   for (const endpoint of OVERPASS_ENDPOINTS) {
     if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 28000);
+    const timeout = setTimeout(() => controller.abort(), 5000);
     try {
       const response = await fetch(`${endpoint}?${new URLSearchParams({ data: query })}`, {
         signal: controller.signal,
       });
       if (!response.ok) continue;
       const payload = await response.json();
-      const ids = (payload.elements || []).map((area) => {
+      if (!Array.isArray(payload.elements) || payload.remark) continue;
+      const ids = payload.elements.map((area) => {
         const id = Number(area.id);
         if (area.type === "way") return `W${id}`;
         if (area.type === "relation") return `R${id}`;
@@ -1652,17 +1653,44 @@ async function overpassContainingParkIds(points, requestId = lookupRequestId) {
   return null;
 }
 
-async function fetchJsonWithTimeout(resource, options = {}, timeoutMs = 15000) {
+let nextNominatimStart = 0;
+async function requestNominatim(resource, requestId, timeoutMs = 8000) {
+  // Check again after waiting. A coordinate edit or opt-out invalidates queued requests.
+  if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
+  const start = Math.max(nextNominatimStart, Date.now());
+  nextNominatimStart = start + 1050;
+  const wait = start - Date.now();
+  if (wait > 0) await new Promise(resolve => setTimeout(resolve, wait));
+  if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
   const controller = new AbortController();
   const timeout = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetch(resource, { ...options, signal: controller.signal });
-    let data = null;
-    try { data = await response.json(); } catch (_) { data = null; }
-    return { response, data };
+    const response = await fetch(resource, { signal: controller.signal });
+    if (!response.ok) return null;
+    const data = await response.json();
+    return requestId === lookupRequestId && nameLookupEnabled() ? data : null;
+  } catch {
+    return null;
   } finally {
     clearTimeout(timeout);
   }
+}
+
+async function nearbyParkIds(point, requestId) {
+  // One 2 km search around the representative route point. Only actual polygon
+  // coverage below can turn a nearby result into a route suggestion.
+  const dy = 2000 / 111320;
+  const dx = dy / Math.max(0.1, Math.cos(point.lat * Math.PI / 180));
+  const box = [Math.max(-180, point.lon - dx), Math.min(90, point.lat + dy),
+    Math.min(180, point.lon + dx), Math.max(-90, point.lat - dy)];
+  const url = new URL("https://nominatim.openstreetmap.org/search");
+  url.search = new URLSearchParams({ format: "jsonv2", q: "[park]", bounded: "1",
+    viewbox: box.join(","), limit: "10" });
+  const results = await requestNominatim(url, requestId);
+  if (!Array.isArray(results)) return null;
+  return results.slice(0, 10)
+    .filter(item => ["way", "relation"].includes(item?.osm_type) && Number.isSafeInteger(item.osm_id))
+    .map(item => (item.osm_type === "way" ? "W" : "R") + item.osm_id);
 }
 
 async function containingOsmParkResult(point, routePoints = [point]) {
@@ -1670,22 +1698,22 @@ async function containingOsmParkResult(point, routePoints = [point]) {
     .map((sample) => `${sample.lat},${sample.lon}`).join(";");
   if (containingParkCache.has(cacheKey)) return containingParkCache.get(cacheKey);
   const requestId = lookupRequestId;
-  const osmIds = await overpassContainingParkIds(routePoints, requestId);
+  const primaryIds = await overpassContainingParkIds(routePoints, requestId);
+  if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
+  const osmIds = primaryIds ?? await nearbyParkIds(point, requestId);
   if (requestId !== lookupRequestId || osmIds === null) return null;
   if (!osmIds.length) {
-    containingParkCache.set(cacheKey, null);
+    if (primaryIds) containingParkCache.set(cacheKey, null);
     return null;
   }
-  await new Promise((resolve) => setTimeout(resolve, 1050));
-  if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
   const url = new URL("https://nominatim.openstreetmap.org/lookup");
   url.search = new URLSearchParams({
     format: "jsonv2", osm_ids: osmIds.join(","), addressdetails: "1", namedetails: "1", extratags: "1",
     polygon_geojson: "1", polygon_threshold: "0", "accept-language": "en",
   });
   try {
-    const { response, data: results } = await fetchJsonWithTimeout(url);
-    if (!response.ok || !Array.isArray(results)) return null;
+    const results = await requestNominatim(url, requestId);
+    if (!Array.isArray(results)) return null;
     const candidates = results.map((result) => {
       const boundary = geoJsonToBoundaryPolygons(result.geojson);
       const coveredPoints = boundary.length
@@ -1703,7 +1731,7 @@ async function containingOsmParkResult(point, routePoints = [point]) {
     candidates.sort(comparePlaceCandidates);
     const choices = candidates.slice(0, 5).map((candidate) => ({ ...candidate }));
     const selected = choices[0] ? { ...choices[0], choices } : null;
-    containingParkCache.set(cacheKey, selected);
+    if (selected || primaryIds) containingParkCache.set(cacheKey, selected);
     return selected;
   } catch (_) {
     return null;
@@ -1787,15 +1815,21 @@ async function lookupParkName(force = false, suppliedPoints = null) {
       "accept-language": "en",
     });
     // A reverse-address miss should not suppress a valid polygon match.
-    const reverse = await fetchJsonWithTimeout(url).catch(() => null);
-    const result = reverse?.response.ok && reverse.data && typeof reverse.data === "object" ? reverse.data : {};
-    if (requestId !== lookupRequestId) return;
-    const nearbyPark = await containingOsmParkResult(nearest, points);
-    if (requestId !== lookupRequestId) return;
-    let suggestedName = nearbyPark?.name || "";
-    if (!suggestedName && placePriority(result) < 99) suggestedName = parkNameFromResult(result);
-    if (!suggestedName) suggestedName = localityNameFromResult(result);
-    if (!suggestedName) throw new Error(reverse?.response.ok
+    const pendingReverse = requestNominatim(url, requestId, 6000);
+    const pendingBoundary = containingOsmParkResult(nearest, points);
+    const reverse = await pendingReverse;
+    const result = reverse && typeof reverse === "object" ? reverse : {};
+    if (requestId !== lookupRequestId || !nameLookupEnabled()) return;
+    const reversePlaceName = placePriority(result) < 99 ? parkNameFromResult(result) : "";
+    const approximate = reversePlaceName || localityNameFromResult(result);
+    if (approximate) {
+      setSuggestedPlace(approximate);
+      elements.lookupNote.textContent = "Approximate name · checking OSM boundaries…";
+    }
+    const nearbyPark = await pendingBoundary;
+    if (requestId !== lookupRequestId || !nameLookupEnabled()) return;
+    const suggestedName = nearbyPark?.name || approximate;
+    if (!suggestedName) throw new Error(reverse
       ? "No named place was found near these coordinates." : "Place lookup is unavailable. Retry with ↻.");
     if (nearbyPark?.boundary?.length && !osmBoundaryEdited && !osmBoundaryEditMode) {
       setOsmBoundary(nearbyPark.boundary, {
