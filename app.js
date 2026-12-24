@@ -39,6 +39,25 @@ const elements = {
   resetOsmBoundary: document.querySelector("#reset-osm-boundary"),
   buildButton: document.querySelector("#build-button"),
   routeTolerance: document.querySelector("#route-tolerance"),
+  routePattern: document.querySelector("#route-pattern"),
+  trailsOption: document.querySelector("#trails-option"),
+  hybridOption: document.querySelector("#hybrid-option"),
+  serviceControl: document.querySelector("#service-control"),
+  serviceLinks: document.querySelector("#service-links"),
+  coverageControl: document.querySelector("#coverage-control"),
+  coverageHint: document.querySelector("#coverage-hint"),
+  coverArea: document.querySelector("#cover-area"),
+  sweepOption: document.querySelector("#sweep-option"),
+  autoSweepOption: document.querySelector("#auto-sweep-option"),
+  sweepOptions: document.querySelector("#sweep-options"),
+  sweepSpacing: document.querySelector("#sweep-spacing"),
+  patternNote: document.querySelector("#route-pattern-note"),
+  routeLimits: document.querySelector("#route-limits"),
+  gpxAreaNote: document.querySelector("#gpx-area-note"),
+  gpxBoundary: document.querySelector("#gpx-boundary"),
+  gpxBoundaryLabel: document.querySelector("#gpx-boundary-label"),
+  stayInside: document.querySelector("#stay-inside"),
+  avoidWater: document.querySelector("#avoid-water"),
   routeToleranceNote: document.querySelector("#route-tolerance-note"),
   gpxButton: document.querySelector("#gpx-button"),
   txtButton: document.querySelector("#txt-button"),
@@ -91,6 +110,11 @@ let osmBoundaryMetadata = null;
 let optimizationProgressTimer = null;
 let toleranceTimer = null;
 let routeBuildGeneration = 0;
+let routeController = null;
+let missedTargets = new Set();
+let successfulOptions = "";
+let pendingLookup = null;
+let boundaryRevision = 0;
 let activeOptimization = null;
 let routeBuildInFlight = false;
 let successfulBuildSignature = "";
@@ -103,7 +127,7 @@ function routePointsSignature(points) {
 }
 
 function routeBuildSignature(points, tolerance) {
-  return `${routePointsSignature(points)}|${Number(tolerance).toFixed(3)}`;
+  return `${routePointsSignature(points)}|${Number(tolerance).toFixed(3)}|${JSON.stringify(routeOptions())}`;
 }
 
 function readRouteTolerance() {
@@ -122,7 +146,7 @@ function currentRoutePointsSignature() {
 }
 
 function routeIsExportable() {
-  if (routeBuildInFlight || !currentRoute.length || !successfulBuildSignature) return false;
+  if (routeBuildInFlight || (osmBoundaryEditMode && routeOptions().inside) || !currentRoute.length || !successfulBuildSignature) return false;
   try {
     const parsed = parseCoordinates(elements.coordinates.value);
     return successfulBuildSignature === routeBuildSignature(parsed.points, readRouteTolerance());
@@ -165,6 +189,7 @@ function setPngRetryVisible(visible) {
 function canRevertTolerance() {
   return Number.isFinite(successfulBuildTolerance)
     && currentRoute.length > 0
+    && successfulOptions === JSON.stringify(routeOptions())
     && successfulBuildPointsSignature
     && currentRoutePointsSignature() === successfulBuildPointsSignature;
 }
@@ -193,6 +218,8 @@ function revertRouteTolerance() {
 }
 
 function cancelRouteBuild() {
+  routeController?.abort();
+  routeController = null;
   const wasInFlight = routeBuildInFlight || Boolean(activeOptimization);
   clearTimeout(toleranceTimer);
   toleranceTimer = null;
@@ -300,7 +327,10 @@ function chooseSuggestedPlace(index) {
   setSuggestedPlace(choice.name, { ...choice, choices: suggestedPlace.choices });
   if (elements.nameChoices) elements.nameChoices.value = String(selectedIndex);
   elements.lookupNote.textContent = "Previewing this place. Use the suggestion to change your route name.";
-  if (choice.boundary?.length) setOsmBoundary(choice.boundary, { name: choice.name, osmType: choice.osmType, osmId: choice.osmId });
+  if (choice.boundary?.length && !manualPark() && !savedOutline()) {
+    setOsmBoundary(choice.boundary, parkMetadata(choice, suggestedPlace.choices));
+    rebuildAreaRoute();
+  }
 }
 
 const map = L.map("map", { zoomControl: false, attributionControl: true, preferCanvas: true }).setView([20, 0], 2);
@@ -371,7 +401,115 @@ function removeOsmBoundaryHandles() {
   osmBoundaryHandleLayer = null;
 }
 
+function savedOutline() {
+  return osmBoundaryMetadata?.source === "gpx";
+}
+
+function parkMetadata(place, choices = place.choices || [place], manualIndex = -1) {
+  return { name: place.name, osmType: place.osmType, osmId: place.osmId,
+    choices, manualIndex, fullPark: place.priority <= 2 && place.coverage === 1 };
+}
+
+function manualPark() {
+  return osmBoundaryMetadata?.choices?.[osmBoundaryMetadata.manualIndex];
+}
+
+function selectAreaBoundary() {
+  const choices = osmBoundaryMetadata?.choices;
+  const index = Number(elements.gpxBoundary.value);
+  const park = choices?.[index === -1 ? 0 : index];
+  if (!park) return;
+  setOsmBoundary(park.boundary, parkMetadata(park, choices, index));
+  rebuildAreaRoute();
+}
+
+function rebuildAreaRoute() {
+  if (routeOptions().inside && (currentRoute.length || routeBuildInFlight || elements.patternNote.classList.contains("error"))) {
+    void buildRoute();
+  }
+}
+
+function useParkOutline() {
+  return Boolean(savedOutline() || manualPark() || osmBoundaryEdited || osmBoundaryMetadata?.fullPark);
+}
+
+function routeBoundaryGeometry(points) {
+  if (useParkOutline()) return boundaryToGeoJson();
+  // Keep estimated coverage separate from park suggestions, map selection and PNG outlines.
+  const {minLat, maxLat, minLon, maxLon} = boundaryBounds([[points]]);
+  if (maxLon - minLon > 180) throw new Error("Split the GPX at the date line before using area patterns.");
+  // Leave room for turns even on straight tracks.
+  const dy = 25 / 111320;
+  const dx = dy / Math.max(0.01, Math.cos((minLat + maxLat) * Math.PI / 360));
+  const west = Math.max(-180, minLon - dx), east = Math.min(180, maxLon + dx);
+  const south = Math.max(-90, minLat - dy), north = Math.min(90, maxLat + dy);
+  return { type: "Polygon", coordinates: [[[west,south],[east,south],[east,north],[west,north],[west,south]]] };
+}
+function usesWalkingPaths(pattern) {
+  return pattern === "trails" || pattern === "hybrid";
+}
+function routeOptions() {
+  const pattern = elements.routePattern.value || "optimized";
+  const trails = usesWalkingPaths(pattern);
+  const sweep = pattern === "sweep" || pattern === "auto-sweep";
+  const inside = elements.stayInside.checked && (sweep || trails || elements.coverArea.checked);
+  const spacing = !inside || trails ? 0 : pattern === "auto-sweep" ? "auto" : Number(elements.sweepSpacing.value);
+  return { pattern, spacing, inside, service: trails && elements.serviceLinks.checked,
+    coverTrails: inside && pattern === "hybrid" && elements.coverArea.checked,
+    water: inside && elements.avoidWater.checked,
+    boundaryRevision: inside && useParkOutline() ? boundaryRevision : 0 };
+}
+
+let displayedParks = null;
+function updateAreaControls() {
+  const { pattern, spacing, inside } = routeOptions();
+  elements.buildButton.textContent = pattern === "optimized" && !inside ? "Build optimized route" : "Build route";
+  const choices = osmBoundaryMetadata?.choices;
+  const select = elements.gpxBoundary;
+  if (displayedParks !== choices) {
+    displayedParks = choices;
+    select.replaceChildren();
+    const add = (value, text) => {
+      const option = document.createElement("option");
+      option.value = String(value);
+      option.textContent = text;
+      select.append(option);
+    };
+    add(-1, "Automatic");
+    choices?.forEach((place, i) => {
+      if (place.priority <= 2) add(i, `${place.coverageCount}/${place.coverageTotal} inside · ${place.name}`);
+    });
+  }
+  select.value = String(osmBoundaryMetadata?.manualIndex ?? -1);
+  select.hidden = elements.gpxBoundaryLabel.hidden = !choices?.some(place => place.priority <= 2);
+  const checking = pendingLookup?.id === lookupRequestId;
+  select.disabled = checking || osmBoundaryEditMode;
+  const park = manualPark();
+  const note = elements.gpxAreaNote;
+  note.hidden = !elements.coordinates.value.trim() && !inside;
+  if (osmBoundaryEdited) note.textContent = "Area patterns use your edited outline. Points outside it are skipped.";
+  else if (savedOutline()) note.textContent = "Area patterns use the outline saved in the GPX.";
+  else if (checking) note.textContent = "Checking OpenStreetMap for a park covering all points…";
+  else if (park) {
+    const outside = park.coverageTotal - park.coverageCount;
+    note.textContent = `Area patterns use ${park.name}.` + (outside
+      ? ` ${outside} outside point${outside === 1 ? "" : "s"} will stay in your list but be skipped on the route.` : "");
+  } else if (osmBoundaryMetadata?.fullPark) note.textContent = `Area patterns use the OSM boundary of ${osmBoundaryMetadata.name}.`;
+  else if (!select.hidden) note.textContent = "Choose a park above or keep Automatic to use the rectangle around your points.";
+  else note.textContent = "Area patterns use a rectangle around your points with a 25 m margin." +
+    (nameLookupEnabled() ? "" : " Enable name lookup to find parks.");
+  for (const option of [elements.trailsOption, elements.hybridOption, elements.autoSweepOption, elements.sweepOption]) option.disabled = false;
+  elements.routeLimits.hidden = !inside;
+  elements.serviceControl.hidden = !usesWalkingPaths(pattern);
+  elements.coverageControl.hidden = ["trails", "sweep", "auto-sweep"].includes(pattern);
+  elements.coverageHint.textContent = pattern === "hybrid"
+    ? "Include mapped paths with no target points. Dead ends may require backtracking."
+    : "Include areas with no target points.";
+  elements.sweepOptions.hidden = !spacing || spacing === "auto";
+}
+
 function updateOsmBoundaryControls() {
+  updateAreaControls();
   const available = osmBoundaryPolygons.length > 0;
   elements.boundaryTools.hidden = !available;
   elements.editOsmBoundary.textContent = osmBoundaryEditMode ? "✓ Finish editing" : "Edit OSM boundary";
@@ -397,7 +535,7 @@ function finishOsmBoundaryEditing() {
   map.getContainer().classList.remove("osm-boundary-edit-active");
   elements.mapAddHint.hidden = true;
   updateOsmBoundaryControls();
-  showStatus("Boundary editing finished. The adjusted boundary will be used in the PNG.");
+  showStatus("Boundary editing finished. Area patterns and PNG exports use the adjusted outline.");
 }
 
 function setOsmBoundary(polygons, metadata = null) {
@@ -405,6 +543,7 @@ function setOsmBoundary(polygons, metadata = null) {
   osmBoundaryOriginal = cloneBoundaryPolygons(polygons);
   osmBoundaryPolygons = cloneBoundaryPolygons(polygons);
   osmBoundaryEdited = false;
+  boundaryRevision += 1;
   osmBoundaryMetadata = metadata;
   drawOsmBoundary();
   updateOsmBoundaryControls();
@@ -415,6 +554,7 @@ function clearOsmBoundary() {
   osmBoundaryOriginal = [];
   osmBoundaryPolygons = [];
   osmBoundaryEdited = false;
+  boundaryRevision += 1;
   osmBoundaryMetadata = null;
   if (osmBoundaryLayer) osmBoundaryLayer.remove();
   osmBoundaryLayer = null;
@@ -439,6 +579,7 @@ function drawOsmBoundaryHandles() {
         ring[vertexIndex] = { lat: latLng.lat, lon: latLng.lng };
         if (lastIsClosure && vertexIndex === 0) ring[ring.length - 1] = { ...ring[0] };
         osmBoundaryEdited = true;
+        boundaryRevision += 1;
         drawOsmBoundary();
       };
       marker.on("drag", updateVertex);
@@ -450,6 +591,7 @@ function drawOsmBoundaryHandles() {
 
 function startOsmBoundaryEditing() {
   if (!osmBoundaryPolygons.length) return;
+  if (routeBuildInFlight) cancelRouteBuild();
   setMapAddMode(false);
   osmBoundaryEditMode = true;
   map.getContainer().classList.add("osm-boundary-edit-active");
@@ -467,7 +609,9 @@ function resetOsmBoundary() {
   osmBoundaryEdited = false;
   drawOsmBoundary();
   updateOsmBoundaryControls();
+  boundaryRevision += 1;
   showStatus("The original OSM boundary was restored.");
+  rebuildAreaRoute();
 }
 
 function parseCoordinates(text) {
@@ -527,7 +671,17 @@ function parseGpxXml(text) {
   if (documentNode.querySelector("parsererror")) throw new Error("The file contains invalid GPX/XML.");
 
   const allElements = Array.from(documentNode.getElementsByTagName("*"));
-  const elementsByPointType = (type) => allElements.filter((element) =>
+  const boundaryTracks = allElements.filter((element) => element.localName === "trk"
+    && element.getElementsByTagNameNS("urn:gpx-route-creator:boundary:1", "boundary").length);
+  const boundaryTrackSet = new Set(boundaryTracks);
+  const usablePointElements = allElements.filter((element) => {
+    if (!["wpt", "rtept", "trkpt"].includes((element.localName || element.nodeName).toLowerCase())) return false;
+    for (let parent = element.parentNode; parent; parent = parent.parentNode) {
+      if (boundaryTrackSet.has(parent)) return false;
+    }
+    return true;
+  });
+  const elementsByPointType = (type) => usablePointElements.filter((element) =>
     (element.localName || element.nodeName).toLowerCase() === type
   );
   const waypointElements = elementsByPointType("wpt");
@@ -553,10 +707,26 @@ function parseGpxXml(text) {
   const metadataName = namedContainer
     ? Array.from(namedContainer.children).find((element) => (element.localName || element.nodeName).toLowerCase() === "name")?.textContent?.trim() || ""
     : "";
+  const importedBoundaries = new Map();
+  for (const track of boundaryTracks) {
+    const marker = track.getElementsByTagNameNS("urn:gpx-route-creator:boundary:1", "boundary")[0];
+    const ringIndex = Number(marker.getAttribute("ring"));
+    const polygonId = marker.getAttribute("polygon");
+    if (!Number.isInteger(ringIndex) || ringIndex < 0 || ringIndex > 1000) throw new Error("Invalid GPX boundary ring.");
+    const points = Array.from(track.getElementsByTagName("*")).filter((element) => element.localName === "trkpt");
+    const ring = parseCoordinates(points.map((point) => `${point.getAttribute("lat")},${point.getAttribute("lon")}`).join("\n")).points;
+    if (ring.length < 3) throw new Error("A GPX boundary needs at least three different points.");
+    ring.push({ ...ring[0] });
+    if (!importedBoundaries.has(polygonId)) importedBoundaries.set(polygonId, []);
+    importedBoundaries.get(polygonId)[ringIndex] = ring;
+  }
+  const boundaryPolygons = [...importedBoundaries.values()];
+  if (boundaryPolygons.some((polygon) => !polygon[0])) throw new Error("A GPX boundary is missing its outer ring.");
   return {
     ...parsed,
     metadataName,
     kind: "GPX",
+    boundaryPolygons: boundaryPolygons.map((polygon) => polygon.filter(Boolean)),
     ignoredTrackpoints: pointElements === trackPointElements ? 0 : trackPointElements.length,
   };
 }
@@ -1142,6 +1312,7 @@ function getInputPoints() {
     const parsed = parseCoordinates(elements.coordinates.value);
     if (parsed.kind === "GPX") {
       elements.coordinates.value = parsed.points.map((point) => `${formatNumber(point.lat)},${formatNumber(point.lon)}`).join("\n");
+      if (parsed.boundaryPolygons?.length && !savedOutline()) setOsmBoundary(parsed.boundaryPolygons, { source: "gpx" });
       if (!elements.parkName.value.trim() && parsed.metadataName) setExplicitTitle(parsed.metadataName, "imported");
       const duplicateText = parsed.duplicates ? ` ${parsed.duplicates} duplicate(s) removed.` : "";
       const ignoredTrackText = parsed.ignoredTrackpoints ? ` ${parsed.ignoredTrackpoints} trackpoint(s) ignored.` : "";
@@ -1168,6 +1339,7 @@ function updateFooter() {
 }
 
 function routePointRole(point, route = currentRoute) {
+  if (missedTargets.has(point)) return "missed";
   if (point === route[0]) return "start";
   if (route.length > 1 && point === route[route.length - 1]) return "finish";
   return "route";
@@ -1333,6 +1505,8 @@ function addPointFromMap(event) {
 }
 
 function invalidateRoute(message = "") {
+  elements.patternNote.textContent = "";
+  missedTargets.clear();
   cancelRouteBuild();
   hideOptimizationProgress();
   routeBuildGeneration += 1;
@@ -1410,7 +1584,12 @@ function drawRoute() {
 
   const latLngs = currentRoute.map((point) => [point.lat, point.lon]);
   const loopLatLngs = currentRoute.length > 1 ? [...latLngs, latLngs[0]] : latLngs;
-  routeLayer = L.polyline(loopLatLngs, { color: "#f24a2e", weight: ROUTE_LINE_WIDTH, opacity: 0.95 }).addTo(map);
+  routeLayer = L.polyline(loopLatLngs, { color: "#f24a2e", weight: ROUTE_LINE_WIDTH, opacity: 0.95, smoothFactor: 0 }).addTo(map);
+  const offTrail = currentRoute.flatMap((p,i) => p.offTrail ? [[loopLatLngs[i],loopLatLngs[i+1]]] : []);
+  if (offTrail.length) {
+    const links = L.polyline(offTrail, {color:"#7538c9", weight:ROUTE_LINE_WIDTH, smoothFactor:0, interactive:false});
+    routeLayer = L.featureGroup([routeLayer,links]).addTo(map);
+  }
   markerLayer = L.layerGroup().addTo(map);
   const displayedTargets = routeTargets.length ? routeTargets : currentRoute;
   displayedTargets.forEach((point, index) => {
@@ -1431,8 +1610,8 @@ function drawRoute() {
     displayedTargets.forEach((point) => displayBounds.extend([point.lat, point.lon]));
     flattenBoundaryPoints().forEach((point) => displayBounds.extend([point.lat, point.lon]));
     map.fitBounds(displayBounds, { padding: [45, 45], maxZoom: 17 });
-  } else if (displayedTargets.length === 1) map.setView([displayedTargets[0].lat, displayedTargets[0].lon], 17);
-  else map.fitBounds(L.latLngBounds(displayedTargets.map((point) => [point.lat, point.lon])), { padding: [45, 45], maxZoom: 17 });
+  } else if (displayedTargets.length === 1 && currentRoute.length === 1) map.setView([displayedTargets[0].lat, displayedTargets[0].lon], 17);
+  else map.fitBounds(L.latLngBounds([...latLngs, ...displayedTargets.map((point) => [point.lat, point.lon])]), { padding: [45, 45], maxZoom: 17 });
   elements.emptyMap.hidden = true;
   setTimeout(() => map.invalidateSize(), 0);
 }
@@ -1472,6 +1651,11 @@ async function buildRoute() {
     setPngRetryVisible(false);
     return;
   }
+  if (osmBoundaryEditMode) finishOsmBoundaryEditing();
+  const controller = routeController = new AbortController();
+  let options = routeOptions();
+  elements.patternNote.classList.remove("error");
+  elements.patternNote.textContent = "";
   elements.buildButton.disabled = true;
   routeBuildInFlight = true;
   successfulBuildSignature = "";
@@ -1488,11 +1672,38 @@ async function buildRoute() {
   showOptimizationProgress(2, "Preparing the points…");
   await new Promise((resolve) => requestAnimationFrame(() => setTimeout(resolve, 0)));
   if (generation !== routeBuildGeneration) return;
-  let optimizedRoute;
+  let plan;
+  const requestedTolerance = tolerance;
   try {
-    optimizedRoute = await optimizeRouteAsync(parsed.points, showOptimizationProgress);
+    if (options.inside && nameLookupEnabled() && !savedOutline() && !manualPark() && !osmBoundaryEdited) {
+      showOptimizationProgress(3, "Checking the park boundary…");
+      await lookupParkName(false, parsed.points);
+      controller.signal.throwIfAborted();
+      options = routeOptions();
+    }
+    // Keep excluded points in the editable draft and show them as grey pins.
+    const outside = new Set();
+    if (options.inside && (manualPark() || osmBoundaryEdited)) {
+      for (const point of parsed.points) if (!pointInsideBoundary(point)) outside.add(point);
+    }
+    const targets = outside.size ? parsed.points.filter(point => !outside.has(point)) : parsed.points;
+    if (!targets.length) throw new Error("No points are inside this outline. Choose another park or reset the boundary.");
+    plan = await GpxRoutePlanner.planLoop(targets, tolerance, options, controller.signal);
+    controller.signal.throwIfAborted();
+    if (options.boundaryRevision !== routeOptions().boundaryRevision) {
+      throw new Error("The boundary changed during the build. Please rebuild the route.");
+    }
+    if (outside.size) {
+      plan.note += ` ${outside.size} outside the selected park skipped (grey).`;
+      plan.missed = [...(plan.missed || []), ...outside];
+    }
   } catch (error) {
     if (generation !== routeBuildGeneration || activeOptimization?.cancelled) return;
+    controller.abort();
+    activeOptimization?.cancel?.();
+    elements.patternNote.textContent = error.message;
+    elements.patternNote.classList.add("error");
+    setToleranceNote("Adjust the route options and retry.", true);
     hideOptimizationProgress();
     showStatus(error.message || "Route optimization failed. Try fewer points.", true);
     elements.footerLabel.textContent = "BUILD FAILED";
@@ -1506,7 +1717,11 @@ async function buildRoute() {
   }
   if (generation !== routeBuildGeneration) return;
   showOptimizationProgress(98, tolerance > 0 ? "Applying pass distance…" : "Finalizing the route…");
-  currentRoute = simplifyRouteForTolerance(optimizedRoute, parsed.points, tolerance);
+  currentRoute = plan.route;
+  missedTargets = new Set(plan.missed);
+  tolerance = plan.tolerance ?? tolerance;
+  if (tolerance !== requestedTolerance) elements.routeTolerance.value = String(tolerance);
+  elements.patternNote.textContent = plan.note;
   routeTargets = [...parsed.points];
   clearPendingMapPoints();
   drawRoute();
@@ -1516,7 +1731,9 @@ async function buildRoute() {
   elements.mapAddButton.hidden = false;
   setMapAddMode(false);
   const duplicateText = parsed.duplicates ? ` ${parsed.duplicates} duplicate(s) removed.` : "";
-  const waypointText = tolerance > 0
+  const waypointText = missedTargets.size
+    ? `${routeTargets.length - missedTargets.size} of ${routeTargets.length} targets covered`
+    : tolerance > 0
     ? `${routeTargets.length} targets covered by ${currentRoute.length} route waypoint${currentRoute.length === 1 ? "" : "s"} within ${tolerance} m`
     : `${currentRoute.length} points`;
   showStatus(`Route ready: ${waypointText}, ${(routeDistance(currentRoute) / 1000).toFixed(2)} km.${duplicateText}`);
@@ -1524,13 +1741,16 @@ async function buildRoute() {
   elements.buildButton.disabled = false;
   routeBuildInFlight = false;
   successfulBuildTolerance = tolerance;
+  successfulOptions = JSON.stringify(options);
   successfulBuildPointsSignature = routePointsSignature(parsed.points);
   successfulBuildSignature = routeBuildSignature(parsed.points, tolerance);
   setExportControls(true);
   setDistanceRecoveryVisible(false);
   setBuildCancellationVisible(false);
   setPngRetryVisible(false);
-  setToleranceNote("Pass distance applied. Downloads are ready.");
+  setToleranceNote(tolerance !== requestedTolerance
+    ? `Pass distance raised from ${requestedTolerance} to ${tolerance} m to fit the route.`
+    : "Pass distance applied. Downloads are ready.");
   notifyRouteLabState("built");
 }
 
@@ -1622,12 +1842,14 @@ function overpassParkQuery(points) {
   return `[out:json][timeout:4];\n(\n${samplesQuery}\n)->.inside;\n(\n${selectors}\n);\nout ids;`;
 }
 
-async function overpassContainingParkIds(points, requestId = lookupRequestId) {
+async function overpassContainingParkIds(points, requestId = lookupRequestId, signal) {
   const query = overpassParkQuery(points);
   for (const endpoint of OVERPASS_ENDPOINTS) {
-    if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
+    if (signal?.aborted || requestId !== lookupRequestId || !nameLookupEnabled()) return null;
     const controller = new AbortController();
-    const timeout = setTimeout(() => controller.abort(), 5000);
+    const abort = () => controller.abort();
+    signal?.addEventListener("abort", abort, { once: true });
+    const timeout = setTimeout(abort, 5000);
     try {
       const response = await fetch(`${endpoint}?${new URLSearchParams({ data: query })}`, {
         signal: controller.signal,
@@ -1647,6 +1869,7 @@ async function overpassContainingParkIds(points, requestId = lookupRequestId) {
     } catch (_) {
       // Try the next public Overpass endpoint.
     } finally {
+      signal?.removeEventListener("abort", abort);
       clearTimeout(timeout);
     }
   }
@@ -1693,19 +1916,48 @@ async function nearbyParkIds(point, requestId) {
     .map(item => (item.osm_type === "way" ? "W" : "R") + item.osm_id);
 }
 
-async function containingOsmParkResult(point, routePoints = [point]) {
+async function containingOsmParkResult(point, routePoints = [point], preview = null) {
   const cacheKey = `${point.lat},${point.lon}|` + routePoints
     .map((sample) => `${sample.lat},${sample.lon}`).join(";");
   if (containingParkCache.has(cacheKey)) return containingParkCache.get(cacheKey);
   const requestId = lookupRequestId;
-  const primaryIds = await overpassContainingParkIds(routePoints, requestId);
-  if (requestId !== lookupRequestId || !nameLookupEnabled()) return null;
-  const osmIds = primaryIds ?? await nearbyParkIds(point, requestId);
-  if (requestId !== lookupRequestId || osmIds === null) return null;
-  if (!osmIds.length) {
-    if (primaryIds) containingParkCache.set(cacheKey, null);
-    return null;
+  const current = () => requestId === lookupRequestId && nameLookupEnabled();
+  // Give fast Overpass responses a head start. A slow server must not block
+  // a verified park outline, and an unrelated nearby park must not win.
+  const stop = new AbortController();
+  const primary = overpassContainingParkIds(routePoints, requestId, stop.signal);
+  const full = primary.then(ids => ({ids}));
+  let first = await Promise.race([full, new Promise(resolve => setTimeout(resolve, 350))]);
+  if (current() && !first?.ids) {
+    const parks = nearbyParkIds(point, requestId);
+    first ??= await Promise.race([full, parks.then(nearby => ({nearby}))]);
+    if (!first.ids?.length) first.nearby ??= await parks;
   }
+  if (!current()) { stop.abort(); return null; }
+  let primaryIds = first.ids;
+  const initialIds = primaryIds?.length ? primaryIds : first.nearby || [];
+  let choices = initialIds.length ? await lookupVenueOutlines(initialIds, point, routePoints, requestId) : [];
+  if (!current()) { stop.abort(); return null; }
+  if (primaryIds === undefined && choices?.[0]?.coverage !== 1) {
+    // Partial coverage can still be improved by a larger venue or another type.
+    if (choices?.length) preview?.(choices[0]);
+    primaryIds = await primary;
+    if (!current()) return null;
+    const extra = primaryIds?.filter(id => !choices || !initialIds.includes(id));
+    if (extra?.length) {
+      const more = await lookupVenueOutlines(extra, point, routePoints, requestId);
+      choices = [...(choices || []), ...(more || [])].sort(comparePlaceCandidates);
+    }
+  }
+  stop.abort();
+  if (!current() || !choices) return null;
+  choices = choices.slice(0, 5);
+  const selected = choices[0] ? { ...choices[0], choices } : null;
+  if (selected || primaryIds?.length === 0) containingParkCache.set(cacheKey, selected);
+  return selected;
+}
+
+async function lookupVenueOutlines(osmIds, point, routePoints, requestId) {
   const url = new URL("https://nominatim.openstreetmap.org/lookup");
   url.search = new URLSearchParams({
     format: "jsonv2", osm_ids: osmIds.join(","), addressdetails: "1", namedetails: "1", extratags: "1",
@@ -1729,10 +1981,7 @@ async function containingOsmParkResult(point, routePoints = [point]) {
     }).filter((candidate) => candidate.priority < 99 && candidate.name && candidate.boundary.length
       && candidate.coverageCount > 0);
     candidates.sort(comparePlaceCandidates);
-    const choices = candidates.slice(0, 5).map((candidate) => ({ ...candidate }));
-    const selected = choices[0] ? { ...choices[0], choices } : null;
-    if (selected || primaryIds) containingParkCache.set(cacheKey, selected);
-    return selected;
+    return candidates;
   } catch (_) {
     return null;
   }
@@ -1768,7 +2017,18 @@ function refreshRouteSuggestion() {
   elements.lookupButton.disabled = false;
   elements.lookupButton.textContent = "↻";
   clearSuggestedPlace();
-  if (!nameLookupEnabled() || osmBoundaryEdited || osmBoundaryEditMode || !elements.coordinates.value.trim()) return;
+  if (savedOutline() || osmBoundaryEdited || osmBoundaryEditMode || !elements.coordinates.value.trim()) return;
+  if (osmBoundaryMetadata?.choices) {
+    const points = parseCoordinates(elements.coordinates.value).points;
+    const { manualIndex, choices } = osmBoundaryMetadata;
+    const updated = choices.map(place => {
+      const coverageCount = points.filter(point => pointInsideBoundary(point, place.boundary)).length;
+      return { ...place, coverageCount, coverageTotal: points.length, coverage: coverageCount / points.length };
+    });
+    osmBoundaryMetadata = parkMetadata(updated[manualIndex < 0 ? 0 : manualIndex], updated, manualIndex);
+    updateAreaControls();
+  }
+  if (!nameLookupEnabled() || manualPark()) return;
   elements.lookupNote.textContent = "Checking the updated route…";
   lookupTimer = setTimeout(() => {
     if (!mapAddMode) void lookupParkName(false);
@@ -1776,7 +2036,7 @@ function refreshRouteSuggestion() {
 }
 
 async function lookupParkName(force = false, suppliedPoints = null) {
-  if (!nameLookupEnabled()) return;
+  if (!nameLookupEnabled() || savedOutline() || (manualPark() && !force)) return;
   let points;
   if (suppliedPoints) points = suppliedPoints;
   else {
@@ -1787,13 +2047,30 @@ async function lookupParkName(force = false, suppliedPoints = null) {
     }
   }
   const signature = points.map((point) => `${point.lat},${point.lon}`).join("|");
-  if (!force && signature === lastLookupSignature) return;
+  if (!force && signature === lastLookupSignature && (!pendingLookup || pendingLookup.id === lookupRequestId)) {
+    return pendingLookup?.promise;
+  }
   if (points.length > MAX_ROUTE_POINTS) {
     elements.lookupNote.textContent = "Reduce the point count before looking up a venue.";
     return;
   }
   lastLookupSignature = signature;
   const requestId = ++lookupRequestId;
+  const pending = pendingLookup = { id: requestId, promise: findParkForRoute(points, requestId) };
+  updateAreaControls();
+  try {
+    await pending.promise;
+  } finally {
+    if (pendingLookup === pending) {
+      pendingLookup = null;
+      updateAreaControls();
+      if (requestId === lookupRequestId && !routeBuildInFlight && successfulBuildSignature &&
+          successfulOptions !== JSON.stringify(routeOptions())) rebuildAreaRoute();
+    }
+  }
+}
+
+async function findParkForRoute(points, requestId) {
   const center = points.reduce((sum, point) => ({ lat: sum.lat + point.lat, lon: sum.lon + point.lon }), { lat: 0, lon: 0 });
   center.lat /= points.length;
   center.lon /= points.length;
@@ -1816,13 +2093,22 @@ async function lookupParkName(force = false, suppliedPoints = null) {
     });
     // A reverse-address miss should not suppress a valid polygon match.
     const pendingReverse = requestNominatim(url, requestId, 6000);
-    const pendingBoundary = containingOsmParkResult(nearest, points);
+    let previewed = false;
+    const pendingBoundary = containingOsmParkResult(nearest, points, candidate => {
+      if (osmBoundaryEdited || osmBoundaryEditMode) return;
+      previewed = true;
+      setOsmBoundary(candidate.boundary, {
+        name: candidate.name, osmType: candidate.osmType, osmId: candidate.osmId,
+      });
+      setSuggestedPlace(candidate.name, candidate);
+      elements.lookupNote.textContent = "Partial park match. Checking for other mapped places…";
+    });
     const reverse = await pendingReverse;
     const result = reverse && typeof reverse === "object" ? reverse : {};
     if (requestId !== lookupRequestId || !nameLookupEnabled()) return;
     const reversePlaceName = placePriority(result) < 99 ? parkNameFromResult(result) : "";
     const approximate = reversePlaceName || localityNameFromResult(result);
-    if (approximate) {
+    if (approximate && !previewed) {
       setSuggestedPlace(approximate);
       elements.lookupNote.textContent = "Approximate name · checking OSM boundaries…";
     }
@@ -1832,9 +2118,7 @@ async function lookupParkName(force = false, suppliedPoints = null) {
     if (!suggestedName) throw new Error(reverse
       ? "No named place was found near these coordinates." : "Place lookup is unavailable. Retry with ↻.");
     if (nearbyPark?.boundary?.length && !osmBoundaryEdited && !osmBoundaryEditMode) {
-      setOsmBoundary(nearbyPark.boundary, {
-        name: nearbyPark.name, osmType: nearbyPark.osmType, osmId: nearbyPark.osmId,
-      });
+      setOsmBoundary(nearbyPark.boundary, parkMetadata(nearbyPark));
     } else if (!osmBoundaryEdited && !osmBoundaryEditMode) {
       clearOsmBoundary();
     }
@@ -1882,6 +2166,7 @@ async function importCoordinateFile(file) {
     clearSuggestedPlace();
     lastLookupSignature = "";
     invalidateRoute();
+    if (imported.boundaryPolygons?.length) setOsmBoundary(imported.boundaryPolygons, { source: "gpx" });
     if (importedPoints.length <= MAX_ROUTE_POINTS) drawInputPoints(importedPoints);
     updateFooter();
     const duplicateText = imported.duplicates ? ` ${imported.duplicates} duplicate(s) removed.` : "";
@@ -2144,6 +2429,7 @@ async function drawTiles(context, view, width, reportProgress = null) {
 
 function routePinColor(role) {
   const variables = {
+    missed: ["--route-missed-pin", "#647080"],
     route: ["--route-pin", "#22bce7"],
     start: ["--route-start-pin", "#25c46b"],
     finish: ["--route-finish-pin", "#ff4f91"],
@@ -2507,6 +2793,17 @@ async function downloadMapImage() {
       context.lineWidth = ROUTE_LINE_WIDTH;
       context.globalAlpha = 0.95;
       context.stroke();
+      if (currentRoute.some(p => p.offTrail)) {
+        context.beginPath();
+        currentRoute.forEach((p,i) => {
+          if (!p.offTrail) return;
+          const a = canvasPoints[i], b = canvasPoints[(i+1)%canvasPoints.length];
+          context.moveTo(a.x,a.y);
+          context.lineTo(b.x,b.y);
+        });
+        context.strokeStyle = "#7538c9";
+        context.stroke();
+      }
       context.globalAlpha = 1;
       drawRouteChevrons(context, canvasPoints);
     }
@@ -2553,6 +2850,20 @@ async function downloadMapImage() {
 }
 
 elements.buildButton.addEventListener("click", buildRoute);
+elements.gpxBoundary.addEventListener("change", selectAreaBoundary);
+for (const control of [elements.routePattern, elements.sweepSpacing, elements.stayInside, elements.avoidWater, elements.serviceLinks, elements.coverArea]) {
+  control.addEventListener("change", () => {
+    if (control === elements.stayInside && !control.checked) {
+      elements.coverArea.checked = false;
+      if (["trails", "hybrid", "sweep", "auto-sweep"].includes(elements.routePattern.value)) elements.routePattern.value = "optimized";
+    } else if (control === elements.routePattern || control === elements.coverArea) {
+      elements.stayInside.checked = true;
+    }
+    updateAreaControls();
+    if (currentRoute.length || routeBuildInFlight || elements.patternNote.classList.contains("error")) void buildRoute();
+  });
+}
+updateAreaControls();
 elements.routeTolerance.addEventListener("input", () => {
   hideOptimizationProgress();
   clearTimeout(toleranceTimer);
@@ -2570,7 +2881,7 @@ elements.routeTolerance.addEventListener("input", () => {
     showStatus(`Pass distance must be between 0 and ${MAX_ROUTE_TOLERANCE_METERS} metres.`, true);
     return;
   }
-  if (!currentRoute.length || (!wasBuilding && elements.actions.hidden)) {
+  if ((!currentRoute.length || (!wasBuilding && elements.actions.hidden)) && !elements.patternNote.classList.contains("error")) {
     setToleranceNote(`0 m visits every point. Larger values allow nearby passes.`);
     setDistanceRecoveryVisible(false);
     return;
@@ -2587,7 +2898,7 @@ elements.routeTolerance.addEventListener("input", () => {
 elements.cancelBuildButton?.addEventListener("click", cancelRouteBuild);
 elements.revertDistanceButton?.addEventListener("click", revertRouteTolerance);
 elements.editOsmBoundary.addEventListener("click", () => {
-  if (osmBoundaryEditMode) finishOsmBoundaryEditing();
+  if (osmBoundaryEditMode) { finishOsmBoundaryEditing(); rebuildAreaRoute(); }
   else startOsmBoundaryEditing();
 });
 elements.resetOsmBoundary.addEventListener("click", resetOsmBoundary);
@@ -2623,6 +2934,7 @@ elements.parkName.addEventListener("input", () => {
   elements.lookupNote.textContent = "Your title will be kept when coordinates change.";
   titleSource = elements.parkName.value.trim() ? "manual" : "empty";
   clearSuggestedPlace();
+  updateAreaControls();
   updateFooter();
 });
 elements.useSuggestion?.addEventListener("click", useSuggestedPlace);
@@ -2635,6 +2947,7 @@ elements.autoLookup?.addEventListener("change", () => {
     elements.lookupButton.disabled = false;
     elements.lookupButton.textContent = "↻";
     elements.lookupNote.textContent = "Automatic name lookup is off. Turn it on to query mapped places.";
+    updateAreaControls();
   } else if (elements.coordinates.value.trim()) {
     lookupParkName(false);
   }
@@ -2654,7 +2967,8 @@ elements.coordinates.addEventListener("input", () => {
   clearTimeout(lookupTimer);
   lookupTimer = setTimeout(() => {
     try {
-      const { points } = parseCoordinates(elements.coordinates.value);
+      const { points, boundaryPolygons } = parseCoordinates(elements.coordinates.value);
+      if (boundaryPolygons?.length && !savedOutline()) setOsmBoundary(boundaryPolygons, { source: "gpx" });
       // A build or a point lookup may have finished during the input debounce.
       if (!currentRoute.length && !routeBuildInFlight && points.length <= MAX_ROUTE_POINTS) drawInputPoints(points);
       if (nameLookupEnabled()) lookupParkName(false, points);

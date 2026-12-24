@@ -2,6 +2,7 @@
 <html lang="en">
 <head>
   <meta charset="utf-8">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self' https://unpkg.com/leaflet@1.9.4/dist/leaflet.js; style-src 'self' 'unsafe-inline' https://unpkg.com; img-src 'self' data: blob: https://tile.openstreetmap.org https://unpkg.com; connect-src 'self' https://tile.openstreetmap.org https://nominatim.openstreetmap.org https://overpass-api.de https://overpass.private.coffee; worker-src 'self' blob:; object-src 'none'; base-uri 'none'; form-action 'none'">
   <meta name="viewport" content="width=device-width, initial-scale=1, interactive-widget=resizes-content">
   <title>GPX Route Creator V2</title>
   <meta name="description" content="Create optimized GPX routes from coordinates, preview them on a map, and download GPX, TXT, or PNG files.">
@@ -21,7 +22,7 @@
   <meta name="twitter:image" content="https://chiefmza.github.io/gpx/social-preview.png">
   <link rel="preconnect" href="https://unpkg.com">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-  <link rel="stylesheet" href="styles.css?v=2.1.1">
+  <link rel="stylesheet" href="styles.css?v=2.2.0">
   <link rel="stylesheet" href="view-tweaks.css?v=2.1.1">
 
 </head>
@@ -95,6 +96,49 @@
             <button id="edit-osm-boundary" type="button">Edit OSM boundary</button>
             <button id="reset-osm-boundary" type="button" hidden>Reset OSM boundary</button>
           </div>
+        </section>
+        <section class="route-options" aria-label="Route options">
+          <div class="pattern-field">
+            <label class="control-label" for="route-pattern">Route pattern</label>
+            <select id="route-pattern">
+              <option value="optimized">Optimized loop</option>
+              <option id="hybrid-option" value="hybrid" disabled>Hybrid · trails + off-trail links</option>
+              <option id="trails-option" value="trails" disabled>OSM walking paths &amp; trails</option>
+              <option id="auto-sweep-option" value="auto-sweep" disabled>Auto sweep · maximize coverage</option>
+              <option id="sweep-option" value="sweep" disabled>Area sweep · full outline</option>
+              <option value="zigzag-ew">Zigzag · east–west rows</option>
+              <option value="zigzag-ns">Zigzag · north–south columns</option>
+              <option value="spiral">Spiral · outside in</option>
+              <option value="perimeter">Circular sweep · around centre</option>
+            </select>
+            <label id="gpx-boundary-label" class="control-label" for="gpx-boundary" hidden>Area boundary</label>
+            <select id="gpx-boundary" aria-describedby="gpx-area-note" hidden></select>
+            <p id="gpx-area-note" class="hint" role="status" hidden></p>
+          </div>
+          <div id="coverage-control" class="option-card" hidden>
+            <label for="cover-area"><input type="checkbox" id="cover-area"> Cover the full area</label>
+            <p class="hint" id="coverage-hint">Include areas with no route points.</p>
+          </div>
+          <div id="sweep-options" hidden>
+            <label class="control-label" for="sweep-spacing">Coverage spacing</label>
+            <select id="sweep-spacing">
+              <option value="50">50 m · dense</option>
+              <option value="100">100 m</option>
+              <option value="150" selected>150 m</option>
+              <option value="250">250 m</option>
+              <option value="500">500 m · wide</option>
+            </select>
+            <p class="hint">Parallel sweeps can combine rows when pass distance covers the same ground.</p>
+          </div>
+          <div id="service-control" class="option-card" hidden>
+            <label for="service-links"><input type="checkbox" id="service-links"> Allow public service roads</label>
+            <p class="hint">Connect trails using roads marked public in OpenStreetMap.</p>
+          </div>
+          <div id="route-limits">
+            <label><input type="checkbox" id="stay-inside" checked> Stay inside boundary</label>
+            <label><input type="checkbox" id="avoid-water"> Avoid mapped water</label>
+          </div>
+          <p id="route-pattern-note" class="hint" role="status"></p>
         </section>
         <div class="tolerance-field">
           <label for="route-tolerance" class="between">Pass distance <small>0–80 metres</small></label>
@@ -188,12 +232,19 @@
     <p>Place suggestions are ranked by how many route points fall inside each mapped venue. Preview another outline from the list, then choose Use suggested name to replace the title.</p>
     <p>Pass distance controls how closely the loop must approach each point. Lines between points may cross obstacles. Check local paths before walking.</p>
     <p>GPX as TXT saves the same XML. Multi-point routes include a final waypoint back at the start.</p>
-    <p>Map tiles come from OpenStreetMap. Place lookup sends coordinates to Nominatim and Overpass. Turn off automatic name lookup before pasting to skip place requests.</p>
+    <p>Map tiles come from OpenStreetMap. Place lookup sends coordinates to Nominatim and Overpass. Turn off automatic name lookup before pasting to skip place requests. Walking paths, Hybrid and water checks send area bounds to Overpass.</p>
     <button type="button" data-close>Close</button>
   </dialog>
   <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" crossorigin=""></script>
-  <script src="app.js?v=2.1.3"></script>
-  <script src="editor.js?v=2.1.1"></script>
+  <script src="vendor/polygon-clipping.js?v=2.2.0"></script>
+  <script src="vendor/osmtogeojson.js?v=2.2.0"></script>
+  <script src="place-boundaries.js?v=2.2.0"></script>
+  <script src="route-patterns.js?v=2.2.0"></script>
+  <script src="route-water.js?v=2.2.0"></script>
+  <script src="route-geometry.js?v=2.2.0"></script>
+  <script src="route-planner.js?v=2.2.0"></script>
+  <script src="app.js?v=2.2.0"></script>
+  <script src="editor.js?v=2.2.0"></script>
   <script src="view-tweaks.js?v=2.1.1"></script>
 
 </body>

@@ -159,6 +159,30 @@
 
   window.routeLabUI = {
     remember, view, expand, fit, layers, built: ready,
+    snapshot() {
+      return {
+        polygons: cloneBoundaryPolygons(osmBoundaryPolygons), original: osmBoundaryOriginal,
+        edited: osmBoundaryEdited, metadata: osmBoundaryMetadata,
+        pattern: elements.routePattern.value, spacing: elements.sweepSpacing.value,
+        inside: elements.stayInside.checked, water: elements.avoidWater.checked,
+        service: elements.serviceLinks.checked, coverage: elements.coverArea.checked,
+      };
+    },
+    restore(saved) {
+      if (!saved) return;
+      elements.routePattern.value = saved.pattern;
+      elements.sweepSpacing.value = saved.spacing;
+      elements.stayInside.checked = saved.inside;
+      elements.avoidWater.checked = saved.water;
+      elements.serviceLinks.checked = saved.service;
+      elements.coverArea.checked = saved.coverage;
+      if (saved.polygons.length) {
+        setOsmBoundary(saved.polygons, saved.metadata);
+        osmBoundaryOriginal = saved.original;
+        osmBoundaryEdited = saved.edited;
+      }
+      updateOsmBoundaryControls();
+    },
     editing() {
       if ((body.dataset.view === "ready" && !currentRoute.length) || body.dataset.view === "review") view("edit");
       byId("return-route").hidden = true;
