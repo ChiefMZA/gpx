@@ -27,13 +27,19 @@
     window.routeLabUI?.viewChanged?.(name);
   }
 
-  function focusLine(line) {
+  function issueText(issue) {
+    return `Line ${issue.line} · ${issue.message}`;
+  }
+
+  function focusLine(issue) {
+    const {line} = issue;
     const rows = coordinates.value.split("\n");
     const start = rows.slice(0, line - 1).reduce((n, row) => n + row.length + 1, 0);
     coordinates.focus();
     coordinates.setSelectionRange(start, start + rows[line - 1].length);
     coordinates.scrollTop = (line - 1) * 23 - 23;
     coordinates.scrollIntoView({ block: "nearest" });
+    showStatus(issueText(issue), issue.kind === "error", "coordinates");
   }
 
   function diagnose() {
@@ -54,7 +60,7 @@
     const duplicates = issues.length - invalid;
     body.classList.toggle("input-errors", invalid > 0);
     const first = issues.find(issue => issue.kind === "error");
-    byId("first-issue").onclick = first ? () => focusLine(first.line) : null;
+    byId("first-issue").onclick = first ? () => focusLine(first) : null;
     const kinds = new Map(issues.map((item) => [item.line, item.kind]));
     numbers.innerHTML = raw.split("\n").map((_, index) => {
       const kind = kinds.get(index + 1);
@@ -73,8 +79,8 @@
         const action = document.createElement("button");
         action.type = "button";
         action.className = item.kind;
-        action.textContent = `Line ${item.line} · ${item.message}`;
-        action.onclick = () => focusLine(item.line);
+        action.textContent = issueText(item);
+        action.onclick = () => focusLine(item);
         list.append(action);
       }
       offset += 50;
@@ -90,8 +96,8 @@
     if (window.routeLabUI?.hideDraft?.()) return;
     if (invalid) {
       elements.footerLabel.textContent = "Check input";
-      showStatus("Fix the highlighted rows to continue.", true);
-    } else if (elements.statusText.textContent === "Fix the highlighted rows to continue.") {
+      showStatus("Fix the highlighted rows to continue.", true, "coordinates");
+    } else if (statusSource === "coordinates") {
       showStatus(raw.trim() ? "Coordinates updated." : "Ready for coordinates.");
     }
   }
@@ -240,7 +246,10 @@
     byId("layers").setAttribute("aria-expanded", String(!menu.hidden));
   };
   document.addEventListener("keydown", (event) => {
-    if (event.key === "Escape" && !byId("layer-menu").hidden) byId("layers").click();
+    if (event.key !== "Escape" || byId("layer-menu").hidden) return;
+    const restoreFocus = byId("layer-menu").contains(document.activeElement);
+    byId("layers").click();
+    if (restoreFocus) byId("layers").focus();
   });
   byId("layer-menu").onchange = layers;
   byId("png-open").onclick = () => {

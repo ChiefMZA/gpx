@@ -10,6 +10,7 @@ body.input-errors #coordinates { min-height: 185px; }
 body.input-errors .title-fields { display: none !important; }
 body.input-errors .tolerance-field > :not(#build-button) { display: none; }
 body.input-errors #build-button { margin-top: 12px; }
+#dock > #build-button { margin: 2px 0 12px; }
 
 @media (max-width: 800px) {
   body[data-view="ready"] :is(#ready-import-button, #edit-route) { display: none; }
@@ -34,6 +35,9 @@ body.input-errors #build-button { margin-top: 12px; }
   body[data-view="ready"] #mobile-ready-metrics b { font-size: 18px; line-height: 1.2; }
   body[data-view="ready"] #mobile-ready-metrics small { font-size: 12px; }
   body[data-view="ready"] #ready-name { font-size: 22px; }
+  .ready-title { display: flex; align-items: center; justify-content: space-between; gap: 10px; }
+  /* Keep the 44px touch target without taking space from the metrics below. */
+  .ready-title #edit-all { flex: none; margin-block: -8px; }
   body[data-view="ready"] .summary-box { display: block; margin-top: 0; }
   body[data-view="ready"] .summary-box #coord-preview { display: none; }
 }

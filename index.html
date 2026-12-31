@@ -22,8 +22,8 @@
   <meta name="twitter:image" content="https://chiefmza.github.io/gpx/social-preview.png">
   <link rel="preconnect" href="https://unpkg.com">
   <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" crossorigin="">
-  <link rel="stylesheet" href="styles.css?v=2.2.1">
-  <link rel="stylesheet" href="view-tweaks.css?v=2.1.2">
+  <link rel="stylesheet" href="styles.css?v=2.2.2">
+  <link rel="stylesheet" href="view-tweaks.css?v=2.2.2">
 
 </head>
 <body data-view="edit">
@@ -46,7 +46,7 @@
         </div>
         <section class="ready-only">
           <div class="between"><small class="kicker">Route ready</small><div class="row"><button type="button" id="ready-import-button" class="link">Import file</button><button type="button" id="edit-route" class="link">Edit route</button></div></div>
-          <h1 id="ready-name">Unnamed route</h1>
+          <header class="ready-title"><h1 id="ready-name">Unnamed route</h1></header>
           <div class="between"><p class="hint" id="ready-count"></p><button id="rename" class="link" type="button">Rename</button></div>
           <div id="mobile-ready-metrics" aria-label="Route summary">
             <span><b id="mobile-ready-distance">—</b><small>Loop length</small></span>
@@ -179,7 +179,7 @@
     <section class="map-panel" aria-label="Route preview">
       <div id="map"></div>
       <button id="map-add-button" class="map-add-button" type="button" hidden>＋ Add/Edit Points</button>
-      <div id="map-add-hint" class="map-mode-hint" hidden>Click map to add · click a marker to remove</div>
+      <div id="map-add-hint" class="map-mode-hint" hidden></div>
       <div class="map-tools">
         <button id="fit" type="button">Fit view</button>
         <button id="layers" type="button" aria-expanded="false" aria-controls="layer-menu">Layers</button>
@@ -243,9 +243,9 @@
   <script src="route-water.js?v=2.2.0"></script>
   <script src="route-geometry.js?v=2.2.0"></script>
   <script src="route-planner.js?v=2.2.0"></script>
-  <script src="app.js?v=2.2.0"></script>
-  <script src="editor.js?v=2.2.0"></script>
-  <script src="view-tweaks.js?v=2.1.1"></script>
+  <script src="app.js?v=2.2.2"></script>
+  <script src="editor.js?v=2.2.2"></script>
+  <script src="view-tweaks.js?v=2.2.2"></script>
 
 </body>
 </html>

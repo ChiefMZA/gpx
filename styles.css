@@ -160,14 +160,15 @@ summary { padding: 12px 0; }
   .place-stat .badge { flex: none; }
 }
 @media(max-width:800px) {
-  #png-settings { margin: auto auto 8px; padding: 16px; max-height: 50dvh; overflow-y: auto; }
+  #png-settings { margin: auto auto 8px; padding: 16px; max-height: calc(100dvh - 24px); overflow-y: auto; }
   .app-header { padding: 7px 15px; }
   .brand { font-size: 20px; gap: 9px; }
   .brand-mark { width: 33px; height: 33px; }
   .badge { font-size: 10px; padding: 3px 5px; }
   .creator { display: none; }
   .app-shell { grid-template-columns: minmax(0,1fr); grid-template-rows: minmax(0,1fr) auto; }
-  .map-panel { grid-row: 1; }
+  .map-panel { grid-row: 1; container: preview / size; }
+  #map { container: map / size; }
   .control-panel { grid-row: 2; border: 0; border-top: var(--border); height: min(66dvh,620px); }
   body[data-view="ready"] .control-panel { height: min(42dvh,360px); }
   .control-panel:has(#dock .error) { max-height: 72dvh; }
@@ -188,7 +189,30 @@ summary { padding: 12px 0; }
   .empty-map .intro { display: none; }
   .empty-map .row { gap: 8px; margin-top: 12px; }
   .map-tools,.map-add-button { top: 10px; }
+  body:not(.collapsed) #map.map-add-active ~ #map-add-hint { display: none; }
+  #map.map-add-active ~ #map-add-hint { pointer-events: none; }
   #layer-menu label { min-height: 44px; }
+  /* The footer can wrap, so the map and its containing panel have different available heights. */
+  @container map (height < 136px) {
+    #map .leaflet-bottom.leaflet-left {
+      top: 10px; bottom: auto; left: calc(50% - 15px); transform: translateX(-50%);
+    }
+    #map.map-add-active .leaflet-bottom.leaflet-left { left: calc(50% - 8px); }
+    #map .leaflet-control-zoom { display: flex; margin: 0; }
+    #map .leaflet-control-zoom a {
+      width: clamp(32px, 50vw - 145px, 40px); height: 40px; line-height: 40px; border-bottom: 0;
+    }
+    #map .leaflet-control-zoom a:first-child { border-radius: 3px 0 0 3px; border-right: 1px solid #bbb; }
+    #map .leaflet-control-zoom a:last-child { border-radius: 0 3px 3px 0; }
+  }
+  @container preview (height < 226px) {
+    #layer-menu {
+      display: flex; align-items: center; justify-content: space-evenly; gap: 6px;
+      width: calc(100cqw - 20px); top: calc(100cqh - 16px); transform: translateY(-100%); padding: 7px 6px;
+    }
+    #layer-menu label { gap: 6px; }
+    .map-tools:has(#layer-menu:not([hidden])) ~ .map-footer .footer-numbers { visibility: hidden; }
+  }
   .map-tools { right: 10px; gap: 6px; }
   .map-add-button { left: 10px; }
   .map-tools button,.map-add-button { padding: 6px 8px; font-size: 13px; }
@@ -213,11 +237,20 @@ summary { padding: 12px 0; }
   #actions .between { font-size: 14px; }
   #actions small { font-size: 12px; }
 }
+@media(max-height:700px) and (max-width:800px) {
+  #png-settings > * + * { margin-top: 8px; }
+}
 @media(max-height:600px) and (max-width:800px) {
   .control-panel,body[data-view="ready"] .control-panel { height: 65dvh; }
   .map-footer { display: none; }
   .empty-map h2 { display: none; }
   .empty-map .row { margin: 0; }
+}
+@media(min-height:421px) and (max-height:600px) and (max-width:800px) {
+  body:not(.collapsed):has(#layer-menu:not([hidden])) .control-panel { max-height: calc(100dvh - 210px); }
+  @container preview (height < 226px) {
+    #layer-menu { top: 52px; transform: none; }
+  }
 }
 @media(max-height:420px) and (max-width:800px) {
   body:not(.collapsed) .map-tools { display: none; }

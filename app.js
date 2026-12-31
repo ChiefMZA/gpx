@@ -16,6 +16,7 @@ const ROUTE_LINE_WIDTH = 5;
 const PNG_DPI = 100;
 const PNG_EXPORT_SCALE = PNG_DPI / 96;
 const DOM_MARKER_LIMIT = 300;
+const phoneLayout = window.matchMedia?.("(max-width: 800px)");
 const OVERPASS_ENDPOINTS = [
   "https://overpass-api.de/api/interpreter",
   "https://overpass.private.coffee/api/interpreter",
@@ -733,7 +734,7 @@ function parseGpxXml(text) {
 
 function parseImportedFile(text) {
   const trimmed = text.trim();
-  if (!trimmed) throw new Error("The selected file is empty.");
+  if (!trimmed) throw new Error("This file is empty. Choose a GPX or TXT file with points.");
 
   if (looksLikeXmlCoordinates(trimmed)) return parseGpxXml(trimmed);
 
@@ -1302,7 +1303,9 @@ function finishOptimizationProgress(stage = "Route ready") {
   optimizationProgressTimer = setTimeout(() => { elements.optimizationProgress.hidden = true; }, 1400);
 }
 
-function showStatus(message, error = false) {
+let statusSource = "";
+function showStatus(message, error = false, source = "") {
+  statusSource = source;
   elements.statusText.textContent = message;
   elements.status.classList.toggle("error", error);
 }
@@ -1345,6 +1348,14 @@ function routePointRole(point, route = currentRoute) {
   return "route";
 }
 
+function showPointEditingHint() {
+  elements.mapAddHint.textContent = phoneLayout?.matches
+    ? "Tap the map to add a point. Tap a pin to remove it."
+    : "Click map to add · click a marker to remove";
+  showStatus(phoneLayout?.matches ? elements.mapAddHint.textContent
+    : "Click anywhere on the map to add one or more points.", false, "point-edit");
+}
+
 function setMapAddMode(active) {
   if (active && osmBoundaryEditMode) finishOsmBoundaryEditing();
   mapAddMode = active && !elements.mapAddButton.hidden;
@@ -1352,7 +1363,7 @@ function setMapAddMode(active) {
   elements.mapAddButton.textContent = mapAddMode ? "✓ Finish editing" : "✎ Edit points";
   map.getContainer().classList.toggle("map-add-active", mapAddMode);
   elements.mapAddHint.hidden = !mapAddMode;
-  if (mapAddMode) showStatus("Click anywhere on the map to add one or more points.");
+  if (mapAddMode) showPointEditingHint();
 }
 
 function drawPendingMapPoints() {
@@ -2143,13 +2154,12 @@ async function findParkForRoute(points, requestId) {
 
 async function importCoordinateFile(file) {
   clearTimeout(lookupTimer);
-  lookupRequestId += 1;
+  const importId = ++lookupRequestId;
   elements.lookupButton.disabled = false;
   elements.lookupButton.textContent = "↻";
   elements.importNote.classList.remove("error");
   elements.importNote.textContent = `Reading ${file.name}…`;
   try {
-    const importId = lookupRequestId;
     const text = await readFileText(file);
     if (importId !== lookupRequestId) return;
     const imported = parseImportedFile(text);
@@ -2188,9 +2198,12 @@ async function importCoordinateFile(file) {
     }
     lookupParkName(false, importedPoints);
   } catch (error) {
-    elements.importNote.textContent = error.message;
+    if (importId !== lookupRequestId) return;
+    const message = error.name === "Error" && error.message
+      ? error.message : "Could not read the file. Choose another GPX or TXT file.";
+    elements.importNote.textContent = message;
     elements.importNote.classList.add("error");
-    showStatus("Could not import that file.", true);
+    showStatus(message, true);
   } finally {
     elements.fileInput.value = "";
   }
