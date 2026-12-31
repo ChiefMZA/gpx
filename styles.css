@@ -63,6 +63,7 @@ h2 { font-size: clamp(24px,2.6vw,36px); }
 .control-panel { display: flex; flex-direction: column; min-height: 0; min-width: 0; border-right: var(--border); }
 #editor { flex: 1; overflow-y: auto; padding: 22px 26px 24px; min-height: 0; scrollbar-width: thin; }
 #editor > :not(:first-child) { margin-top: 17px; }
+.field-row { align-items: stretch; }
 .field-row input { flex: 1; }
 .field-row button { width: 45px; flex: none; font-size: 19px; background: #e5dfff; }
 .coordinate-field { position: relative; margin: 5px 0 0; }
@@ -149,7 +150,7 @@ dialog::backdrop { background: #1b1b2f55; }
 #png-settings { margin-left: 18px; width: min(390px, calc(100vw - 36px)); }
 #png-settings::backdrop { background: #1b1b2f20; }
 dialog > * + * { margin-top: 14px; }
-dialog .row { justify-content: end; }
+dialog .row { justify-content: end; align-items: stretch; }
 dialog button.primary { width: auto; margin: 0; }
 dialog label { min-height: 40px; }
 summary { padding: 12px 0; }

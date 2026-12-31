@@ -11,10 +11,6 @@ body.input-errors .title-fields { display: none !important; }
 body.input-errors .tolerance-field > :not(#build-button) { display: none; }
 body.input-errors #build-button { margin-top: 12px; }
 
-@media (min-width: 801px) {
-  body[data-view="ready"] #ready-import-button { display: inline-flex; }
-}
-
 @media (max-width: 800px) {
   body[data-view="ready"] :is(#ready-import-button, #edit-route) { display: none; }
   body[data-view="ready"] .map-footer { display: none; }
